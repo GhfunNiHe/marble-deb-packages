@@ -1,3 +1,12 @@
+marble-device-support (1.0.0-33) UNRELEASED; urgency=medium
+
+  * Configure the onboard Bluetooth controller with the factory address
+    when its UART device appears. Read the address back through BlueZ.
+  * Allow boot to proceed while IMS registration is pending and give
+    81voltd access to the modem's QRTR network namespace.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Sat, 28 Nov 2026 22:37:00 +0800
+
 marble-device-support (1.0.0-32) UNRELEASED; urgency=medium
 
   * Capture the top microphone on the left and the bottom on the right

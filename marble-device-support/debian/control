@@ -43,10 +43,9 @@ Description: Hardware support layer for Xiaomi Poco F5 (marble)
   * on-demand portrait camera capture for V4L2 and PipeWire applications
   * udev rules (UFS scheduler, GPU devfreq floor, SSC sensor tagging)
   * systemd services: marble-touchboost, marble-compositor-boost,
-    marble-hardware-tuning, marble-panel-on, marble-mac-restore (restores the
-    factory WLAN MAC from the persist partition before ath11k loads, and
-    programs the factory-derived Bluetooth address, without which the WCN6855
-    stays unconfigured and invisible to bluetoothd)
+    marble-hardware-tuning, marble-panel-on, marble-mac-restore (stages the
+    factory WLAN MAC before ath11k loads), and marble-bt-addr@ (configures
+    the onboard WCN6855 with its factory-derived Bluetooth address)
   * marble-ims-enable.service + marble-imsctl: enables the modem's IMS services
     (SMS over IMS, VoLTE) through QMI IMSS, which is what makes SMS and calls
     work on operators without a CS domain. Needs 81voltd, the IMS Data/IMSD
