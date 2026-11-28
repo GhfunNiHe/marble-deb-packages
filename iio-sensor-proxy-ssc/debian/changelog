@@ -1,3 +1,10 @@
+iio-sensor-proxy-ssc (3.9-4) UNRELEASED; urgency=medium
+
+  * Cancel pending SSC requests when the proxy stops, including during
+    sensor discovery, so shutdown can finish if the DSP is unavailable.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Sat, 28 Nov 2026 22:37:00 +0800
+
 iio-sensor-proxy-ssc (3.9-3) unstable; urgency=medium
 
   * Start sensor discovery after hexagonrpcd without a fixed eight-second

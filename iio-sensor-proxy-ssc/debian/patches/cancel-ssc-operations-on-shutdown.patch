@@ -1,0 +1,387 @@
+Description: cancel pending SSC operations when the sensor proxy stops
+ The synchronous SSC calls dispatch the GLib main context while waiting
+ for the DSP. Quitting the outer main loop alone leaves those calls
+ running and a later probe can enter the same wait again. Pass a common
+ cancellable while dispatching requests. Pop it before normal cleanup so
+ already active sensors can still be disabled.
+Forwarded: no
+--- a/src/drivers.h
++++ b/src/drivers.h
+@@ -6,7 +6,7 @@
+  * the Free Software Foundation.
+  */
+ 
+-#include <glib.h>
++#include <gio/gio.h>
+ #include <gudev/gudev.h>
+ 
+ #include "accel-attributes.h"
+@@ -83,7 +83,8 @@
+ 	g_return_val_if_fail (driver->discover, FALSE);
+ 	g_return_val_if_fail (device, FALSE);
+ 
+-	if (!driver->discover (device))
++	if (g_cancellable_is_cancelled (g_cancellable_get_current ()) ||
++	    !driver->discover (device))
+ 		return FALSE;
+ 
+ 	if (driver->type != DRIVER_TYPE_ACCEL)
+@@ -111,6 +112,9 @@
+ 	g_return_val_if_fail (device, NULL);
+ 	g_return_val_if_fail (callback_func, NULL);
+ 
++	if (g_cancellable_is_cancelled (g_cancellable_get_current ()))
++		return NULL;
++
+ 	sensor_device = driver->open (device);
+ 	if (!sensor_device)
+ 		return NULL;
+--- a/src/iio-sensor-proxy.c
++++ b/src/iio-sensor-proxy.c
+@@ -36,6 +36,7 @@
+ 
+ typedef struct {
+ 	GMainLoop *loop;
++	GCancellable *cancellable;
+ 	GUdevClient *client;
+ 	GDBusNodeInfo *introspection_data;
+ 	GDBusConnection *connection;
+@@ -439,7 +440,7 @@
+ 	guint i;
+ 	char *sender;
+ 
+-	if (name == NULL)
++	if (name == NULL || g_cancellable_is_cancelled (data->cancellable))
+ 		return;
+ 
+ 	sender = g_strdup (name);
+@@ -468,13 +469,16 @@
+ 	g_autoptr(PolkitAuthorizationResult) result = NULL;
+ 	g_autoptr(PolkitSubject) subject = NULL;
+ 
++	if (g_cancellable_set_error_if_cancelled (data->cancellable, error))
++		return FALSE;
++
+ 	subject = polkit_system_bus_name_new (sender);
+ 	result = polkit_authority_check_authorization_sync (data->auth,
+ 							    subject,
+ 							    "net.hadess.SensorProxy.claim-sensor",
+ 							    NULL,
+ 							    POLKIT_CHECK_AUTHORIZATION_FLAGS_NONE,
+-							    NULL, &local_error);
++							    data->cancellable, &local_error);
+ 	if (result == NULL ||
+ 	    !polkit_authorization_result_get_is_authorized (result))
+ 	{
+@@ -756,6 +760,9 @@
+ 		DEVICE_FOR_TYPE(i) = sensor_device;
+ 	}
+ 
++	if (g_cancellable_is_cancelled (data->cancellable))
++		return;
++
+ 	if (!any_sensors_left (data))
+ 		goto bail;
+ 
+@@ -780,7 +787,8 @@
+ 
+ bail:
+ 	data->ret = 0;
+-	g_message ("No sensors or missing kernel drivers for the sensors. Exiting");
++	if (!g_cancellable_is_cancelled (data->cancellable))
++		g_message ("No sensors or missing kernel drivers for the sensors. Exiting");
+ 	g_main_loop_quit (data->loop);
+ }
+ 
+@@ -1007,13 +1015,14 @@
+ 	}
+ 
+ 	for (i = 0; i < NUM_SENSOR_TYPES; i++) {
+-		if (driver_type_exists (data, i))
++		if (DEVICE_FOR_TYPE(i))
+ 			driver_close (DEVICE_FOR_TYPE(i));
+ 		g_clear_object (&UDEV_DEVICE_FOR_TYPE(i));
+ 		g_clear_pointer (&data->clients[i], g_hash_table_unref);
+ 		g_clear_pointer (&data->sensor_startup_dbus_invocations_delayed[i], g_ptr_array_unref);
+ 	}
+ 
++	g_clear_object (&data->cancellable);
+ 	g_clear_object (&data->auth);
+ 	g_clear_pointer (&data->introspection_data, g_dbus_node_info_unref);
+ 	g_clear_object (&data->connection);
+@@ -1030,6 +1039,9 @@
+ {
+ 	guint i;
+ 
++	if (g_cancellable_is_cancelled (data->cancellable))
++		return;
++
+ 	g_debug ("Sensor changes: action = %s, device = %s",
+ 		 action, g_udev_device_get_sysfs_path (device));
+ 
+@@ -1129,6 +1141,7 @@
+ 	SensorData *data = user_data;
+ 
+ 	g_debug ("Shutting down");
++	g_cancellable_cancel (data->cancellable);
+ 	g_main_loop_quit (data->loop);
+ 
+ 	return G_SOURCE_REMOVE;
+@@ -1176,12 +1189,15 @@
+ 
+ 	data->auth = polkit_authority_get_sync (NULL, NULL);
+ 	data->loop = g_main_loop_new (NULL, TRUE);
++	data->cancellable = g_cancellable_new ();
++	g_cancellable_push_current (data->cancellable);
+ 
+ 	g_unix_signal_add (SIGINT, (GSourceFunc) termination_signal_handler, data);
+ 	g_unix_signal_add (SIGTERM, (GSourceFunc) termination_signal_handler, data);
+ 
+ 	g_main_loop_run (data->loop);
+ 	ret = data->ret;
++	g_cancellable_pop_current (data->cancellable);
+ 	free_sensor_data (data);
+ 
+ 	return ret;
+--- a/src/drv-ssc-accel.c
++++ b/src/drv-ssc-accel.c
+@@ -37,11 +37,11 @@
+ 		return FALSE;
+ 
+ 	/* Open and close SSC accelerometer for discovering */
+-	sensor = ssc_sensor_accelerometer_new_sync (NULL, NULL);
++	sensor = ssc_sensor_accelerometer_new_sync (g_cancellable_get_current (), NULL);
+ 	if (!sensor)
+ 		return FALSE;
+ 
+-	if (!ssc_sensor_accelerometer_close_sync (sensor, NULL, NULL))
++	if (!ssc_sensor_accelerometer_close_sync (sensor, g_cancellable_get_current (), NULL))
+ 		return FALSE;
+ 
+ 	g_debug ("Found SSC accelerometer at %s", g_udev_device_get_sysfs_path (device));
+@@ -82,13 +82,15 @@
+ 	sensor_device->priv = g_new0 (DrvData, 1);
+ 
+ 	drv_data = (DrvData *) sensor_device->priv;
+-	drv_data->sensor = ssc_sensor_accelerometer_new_sync (NULL, &error);
+-	if (!drv_data->sensor)
+-		g_warning ("Creating SSC accelerometer sensor failed: %s", error->message);
+-	else
+-		g_object_get (drv_data->sensor,
+-		              SSC_SENSOR_NAME, &sensor_device->name,
+-		              NULL);
++	drv_data->sensor = ssc_sensor_accelerometer_new_sync (g_cancellable_get_current (), &error);
++	if (!drv_data->sensor) {
++		if (error && !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++			g_warning ("Creating SSC accelerometer sensor failed: %s", error->message);
++		g_free (drv_data);
++		g_free (sensor_device);
++		return NULL;
++	}
++	g_object_get (drv_data->sensor, SSC_SENSOR_NAME, &sensor_device->name, NULL);
+ 
+ 	/* Setup accel attributes */
+ 	drv_data->mount_matrix = setup_mount_matrix (device);
+@@ -113,8 +115,8 @@
+ 							     G_CALLBACK (measurement_cb),
+ 							     sensor_device);
+ 		/* Enable sensor */
+-		if (!ssc_sensor_accelerometer_open_sync (drv_data->sensor, NULL, &error)) {
+-			g_warning ("Opening SSC accelerometer sensor failed: %s", error->message);
++		if (!ssc_sensor_accelerometer_open_sync (drv_data->sensor, g_cancellable_get_current (), &error)) {
++			g_warning ("Opening SSC accelerometer sensor failed: %s", error ? error->message : "unknown error");
+ 			return;
+ 		}
+ 	} else {
+@@ -125,8 +127,8 @@
+ 		g_clear_signal_handler (&drv_data->measurement_id, drv_data->sensor);
+ 
+ 		/* Disable sensor */
+-		if (!ssc_sensor_accelerometer_close_sync (drv_data->sensor, NULL, &error))
+-			g_warning ("Closing SSC accelerometer sensor failed: %s", error->message);
++		if (!ssc_sensor_accelerometer_close_sync (drv_data->sensor, g_cancellable_get_current (), &error))
++			g_warning ("Closing SSC accelerometer sensor failed: %s", error ? error->message : "unknown error");
+ 	}
+ }
+ 
+--- a/src/drv-ssc-compass.c
++++ b/src/drv-ssc-compass.c
+@@ -33,11 +33,11 @@
+ 		return FALSE;
+ 
+ 	/* Open and close SSC compass for discovering */
+-	sensor = ssc_sensor_compass_new_sync (NULL, NULL);
++	sensor = ssc_sensor_compass_new_sync (g_cancellable_get_current (), NULL);
+ 	if (!sensor)
+ 		return FALSE;
+ 
+-	if (!ssc_sensor_compass_close_sync (sensor, NULL, NULL))
++	if (!ssc_sensor_compass_close_sync (sensor, g_cancellable_get_current (), NULL))
+ 		return FALSE;
+ 
+ 	g_debug ("Found SSC compass at %s", g_udev_device_get_sysfs_path (device));
+@@ -66,14 +66,15 @@
+ 	sensor_device->priv = g_new0 (DrvData, 1);
+ 
+ 	drv_data = (DrvData *) sensor_device->priv;
+-	drv_data->sensor = ssc_sensor_compass_new_sync (NULL, &error);
+-	if (!drv_data->sensor)
+-		g_warning ("Creating SSC compass sensor failed: %s", error->message);
+-	else {
+-	  g_object_get (drv_data->sensor,
+-			SSC_SENSOR_NAME, &sensor_device->name,
+-			NULL);
++	drv_data->sensor = ssc_sensor_compass_new_sync (g_cancellable_get_current (), &error);
++	if (!drv_data->sensor) {
++		if (error && !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++			g_warning ("Creating SSC compass sensor failed: %s", error->message);
++		g_free (drv_data);
++		g_free (sensor_device);
++		return NULL;
+ 	}
++	g_object_get (drv_data->sensor, SSC_SENSOR_NAME, &sensor_device->name, NULL);
+ 
+ 	return sensor_device;
+ }
+@@ -94,8 +95,8 @@
+ 							     sensor_device);
+ 
+ 		/* Enable sensor */
+-		if (!ssc_sensor_compass_open_sync (drv_data->sensor, NULL, &error))
+-			g_warning ("Opening SSC compass sensor failed: %s", error->message);
++		if (!ssc_sensor_compass_open_sync (drv_data->sensor, g_cancellable_get_current (), &error))
++			g_warning ("Opening SSC compass sensor failed: %s", error ? error->message : "unknown error");
+ 	} else {
+ 		if (!drv_data->measurement_id)
+ 			return;
+@@ -104,8 +105,8 @@
+ 		g_clear_signal_handler (&drv_data->measurement_id, drv_data->sensor);
+ 
+ 		/* Disable sensor */
+-		if (!ssc_sensor_compass_close_sync (drv_data->sensor, NULL, &error))
+-			g_warning ("Closing SSC compass sensor failed: %s", error->message);
++		if (!ssc_sensor_compass_close_sync (drv_data->sensor, g_cancellable_get_current (), &error))
++			g_warning ("Closing SSC compass sensor failed: %s", error ? error->message : "unknown error");
+ 	}
+ }
+ 
+--- a/src/drv-ssc-light.c
++++ b/src/drv-ssc-light.c
+@@ -33,11 +33,11 @@
+ 		return FALSE;
+ 
+ 	/* Open and close SSC light sensor for discovering */
+-	sensor = ssc_sensor_light_new_sync (NULL, NULL);
++	sensor = ssc_sensor_light_new_sync (g_cancellable_get_current (), NULL);
+ 	if (!sensor)
+ 		return FALSE;
+ 
+-	if (!ssc_sensor_light_close_sync (sensor, NULL, NULL))
++	if (!ssc_sensor_light_close_sync (sensor, g_cancellable_get_current (), NULL))
+ 		return FALSE;
+ 
+ 	g_debug ("Found SSC light at %s", g_udev_device_get_sysfs_path (device));
+@@ -66,13 +66,15 @@
+ 	sensor_device->priv = g_new0 (DrvData, 1);
+ 
+ 	drv_data = (DrvData *) sensor_device->priv;
+-	drv_data->sensor = ssc_sensor_light_new_sync (NULL, &error);
+-	if (!drv_data->sensor)
+-		g_warning ("Creating SSC light sensor failed: %s", error->message);
+-	else
+-		g_object_get (drv_data->sensor,
+-		              SSC_SENSOR_NAME, &sensor_device->name,
+-		              NULL);
++	drv_data->sensor = ssc_sensor_light_new_sync (g_cancellable_get_current (), &error);
++	if (!drv_data->sensor) {
++		if (error && !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++			g_warning ("Creating SSC light sensor failed: %s", error->message);
++		g_free (drv_data);
++		g_free (sensor_device);
++		return NULL;
++	}
++	g_object_get (drv_data->sensor, SSC_SENSOR_NAME, &sensor_device->name, NULL);
+ 
+ 	return sensor_device;
+ }
+@@ -91,8 +93,8 @@
+ 							     G_CALLBACK (measurement_cb),
+ 							     sensor_device);
+ 		/* Enable sensor */
+-		if (!ssc_sensor_light_open_sync (drv_data->sensor, NULL, &error))
+-			g_warning ("Opening SSC light sensor failed: %s", error->message);
++		if (!ssc_sensor_light_open_sync (drv_data->sensor, g_cancellable_get_current (), &error))
++			g_warning ("Opening SSC light sensor failed: %s", error ? error->message : "unknown error");
+ 	} else {
+ 		if (!drv_data->measurement_id)
+ 			return;
+@@ -101,8 +103,8 @@
+ 		g_clear_signal_handler (&drv_data->measurement_id, drv_data->sensor);
+ 
+ 		/* Disable sensor */
+-		if (!ssc_sensor_light_close_sync (drv_data->sensor, NULL, &error))
+-			g_warning ("Closing SSC light sensor failed: %s", error->message);
++		if (!ssc_sensor_light_close_sync (drv_data->sensor, g_cancellable_get_current (), &error))
++			g_warning ("Closing SSC light sensor failed: %s", error ? error->message : "unknown error");
+ 	}
+ }
+ 
+--- a/src/drv-ssc-proximity.c
++++ b/src/drv-ssc-proximity.c
+@@ -33,11 +33,11 @@
+ 		return FALSE;
+ 
+ 	/* Open and close SSC proximity sensor for discovering */
+-	sensor = ssc_sensor_proximity_new_sync (NULL, NULL);
++	sensor = ssc_sensor_proximity_new_sync (g_cancellable_get_current (), NULL);
+ 	if (!sensor)
+ 		return FALSE;
+ 
+-	if (!ssc_sensor_proximity_close_sync (sensor, NULL, NULL)) {
++	if (!ssc_sensor_proximity_close_sync (sensor, g_cancellable_get_current (), NULL)) {
+ 		g_clear_object (&sensor);
+ 		return FALSE;
+ 	}
+@@ -68,13 +68,15 @@
+ 	sensor_device = g_new0 (SensorDevice, 1);
+ 	sensor_device->priv = g_new0 (DrvData, 1);
+ 	drv_data = (DrvData *) sensor_device->priv;
+-	drv_data->sensor = ssc_sensor_proximity_new_sync (NULL, &error);
+-	if (!drv_data->sensor)
+-		g_warning ("Creating SSC proximity sensor failed: %s", error->message);
+-	else
+-		g_object_get (drv_data->sensor,
+-		              SSC_SENSOR_NAME, &sensor_device->name,
+-		              NULL);
++	drv_data->sensor = ssc_sensor_proximity_new_sync (g_cancellable_get_current (), &error);
++	if (!drv_data->sensor) {
++		if (error && !g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++			g_warning ("Creating SSC proximity sensor failed: %s", error->message);
++		g_free (drv_data);
++		g_free (sensor_device);
++		return NULL;
++	}
++	g_object_get (drv_data->sensor, SSC_SENSOR_NAME, &sensor_device->name, NULL);
+ 
+ 	return sensor_device;
+ }
+@@ -94,7 +96,7 @@
+ 							     sensor_device);
+ 
+ 		/* Enable sensor */
+-		if (!ssc_sensor_proximity_open_sync (drv_data->sensor, NULL, &error)) {
++		if (!ssc_sensor_proximity_open_sync (drv_data->sensor, g_cancellable_get_current (), &error)) {
+ 			g_warning ("Opening SSC proximity sensor failed: %s", error ? error->message : "UNKNOWN");
+ 			return;
+ 		}
+@@ -104,8 +106,8 @@
+ 		/* Stop listening for measurements */
+ 		g_clear_signal_handler (&drv_data->measurement_id, drv_data->sensor);
+ 		/* Disable sensor */
+-		if (!ssc_sensor_proximity_close_sync (drv_data->sensor, NULL, &error))
+-			g_warning ("Closing SSC proximity sensor failed: %s", error->message);
++		if (!ssc_sensor_proximity_close_sync (drv_data->sensor, g_cancellable_get_current (), &error))
++			g_warning ("Closing SSC proximity sensor failed: %s", error ? error->message : "unknown error");
+ 	}
+ }
+ 
