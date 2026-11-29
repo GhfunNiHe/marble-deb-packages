@@ -1,3 +1,20 @@
+linux-xiaomi-marble (7.2.8+marble6) UNRELEASED; urgency=medium
+
+  * Enable LazyBonesLZY's marble port of the FPC 1540, Goodix 3626 and
+    Xiaomi fingerprint hub drivers as modules. These provide the kernel
+    interfaces for the vendor fingerprint HAL.
+  * Load the Goodix module from its device tree alias. Arbitrate the
+    shared pins before reset and balance each sensor's power and IRQ
+    requests across retries and close.
+  * Use the supported 3.296 V selector for the nominal 3.3 V Goodix
+    supply so the kernel can register the PM8350C regulators.
+  * Enable Qualcomm's TEE character device so the FPC userspace client
+    can reach the trusted application loader on marble.
+  * Use the sleepable GPIO read for the FPC interrupt line after reset and
+    when reporting its level through sysfs.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Sat, 28 Nov 2026 09:38:28 +0800
+
 linux-xiaomi-marble (7.2.8+marble5) UNRELEASED; urgency=medium
 
   * Enable the NFC reader and infrared transmitter using LazyBonesLZY's

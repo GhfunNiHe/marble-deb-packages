@@ -9,6 +9,13 @@ Comment: Based on Tatsuki Tanaka's iLtanaka/linux-marble port. The GC02M1
  The OV64B40 sensor driver, main camera wiring and CAMSS adaptations
  are based on patches by dianqk <dianqk@dianqk.net> from
  https://github.com/dianqk/nixos-android-devices/tree/17f4a785e2737d4635d2bf55369e519a635bde49/pkgs/linux-kernel
+ LazyBonesLZY ported the vendor fingerprint drivers to Linux 7.2 and
+ integrated both sensor variants on marble. Aleksej Makarov and Henrik
+ Tillman wrote the original Fingerprint Cards AB driver. Goodix supplied
+ the Goodix platform and netlink code. Wuzhen wrote the Xiaomi hub.
+ Driver port: https://github.com/LazyBonesLZY/linux-marble/commit/07d993a17b11f0da3d8d942f228e6ddc20341867
+ Board wiring: https://github.com/LazyBonesLZY/linux-marble/commit/42169ddd1104bbda638547849b4305bfff0b0601
+ Sensor supplies: https://github.com/LazyBonesLZY/linux-marble/commit/91af1bd833f6c282a8a97b3bced640b84dc3de6e
 
 Files: *
 Copyright: 2005-2026 The Linux kernel developers
