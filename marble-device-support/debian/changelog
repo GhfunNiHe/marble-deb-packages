@@ -1,3 +1,12 @@
+marble-device-support (1.0.0-36) unstable; urgency=medium
+
+  * Add the wired-headphone voice call UCM route (PCM 12) matching the
+    marble-7.3 / marble-7.2 kernel headphone voice backend, keeping the
+    internal microphone uplink and graceful fallback when the Voice Call
+    Route control is absent.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Sun, 29 Nov 2026 21:00:45 +0800
+
 marble-device-support (1.0.0-35) UNRELEASED; urgency=medium
 
   * Read the onboard Bluetooth controller's public address from the modem
