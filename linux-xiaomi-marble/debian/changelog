@@ -12,6 +12,7 @@ linux-xiaomi-marble (7.2.8+marble6) UNRELEASED; urgency=medium
     can reach the trusted application loader on marble.
   * Use the sleepable GPIO read for the FPC interrupt line after reset and
     when reporting its level through sysfs.
+  * Add 60 and 90 Hz modes to the M16T panel, keeping 120 Hz preferred.
 
  -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Sat, 28 Nov 2026 09:38:28 +0800
 
