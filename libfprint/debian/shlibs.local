@@ -1,0 +1,3 @@
+# Debian forky renamed libgusb2 to libgusb2a while keeping SONAME libgusb.so.2.
+# Allow packages built on Ubuntu 24.04 CI to install cleanly on both distros.
+libgusb 2 libgusb2a (>= 0.3.3) | libgusb2 (>= 0.3.3)

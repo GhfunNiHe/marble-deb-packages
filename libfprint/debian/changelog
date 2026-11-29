@@ -1,3 +1,12 @@
+libfprint (1:1.94.10-1+marble2) unstable; urgency=medium
+
+  * Recommend marble-fpc-sensor from libfprint-2-2 so the QTEE backend and
+    fprintd systemd integration are pulled in on marble.
+  * Accept either libgusb2a (Debian forky) or libgusb2 (Ubuntu 24.04) via
+    debian/shlibs.local, and allow gir1.2-glib-2.0-dev in Build-Depends.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Sun, 29 Nov 2026 22:00:00 +0800
+
 libfprint (1:1.94.10-1+marble1) unstable; urgency=medium
 
   * Discover the side-mounted FPC 1540 on Xiaomi marble through its QTEE

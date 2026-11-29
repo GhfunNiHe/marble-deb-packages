@@ -1,0 +1,11 @@
+[Unit]
+Description=Stock firmware for the marble FPC fingerprint reader
+ConditionPathExists=/sys/bus/platform/devices/fingerprint-fpc
+StopWhenUnneeded=yes
+
+[Mount]
+What=/dev/disk/by-partlabel/modem_a
+Where=/run/marble/fingerprint/firmware
+Type=vfat
+Options=ro,nosuid,nodev,noexec,dmask=0077,fmask=0177
+DirectoryMode=0700

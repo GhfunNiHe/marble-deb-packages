@@ -1,0 +1,58 @@
+#!/usr/bin/make -f
+export DPKG_EXPORT_BUILDFLAGS = 1
+include /usr/share/dpkg/buildflags.mk
+include /usr/share/dpkg/buildtools.mk
+
+MINK := third_party/minkipc/libminkadaptor
+QTEE := third_party/quic-teec/libqcomtee
+QCBOR := third_party/qcbor
+FPC_INCLUDES := -I$(QTEE)/src -I$(QTEE)/include -I$(MINK)/include -I$(MINK)/src -I$(QCBOR)/inc
+PRIVATE_SRC := $(MINK)/src/mink_adaptor.c $(MINK)/src/supplicant.c \
+	$(QTEE)/src/qcomtee_object.c $(QTEE)/src/objects/credentials_obj.c \
+	$(QTEE)/src/objects/mem_obj.c $(QCBOR)/src/UsefulBuf.c \
+	$(QCBOR)/src/qcbor_encode.c $(QCBOR)/src/ieee754.c
+OBJ := debian/build
+PRIVATE_OBJ := $(patsubst %.c,$(OBJ)/%.o,$(PRIVATE_SRC)) $(OBJ)/$(MINK)/src/syscall.o
+FPC_FLAGS := -std=gnu17 -ffunction-sections -fdata-sections
+FPC_LINK := -Wl,--gc-sections,-z,noexecstack
+FPC_MAKE = $(MAKE) CC="$(CC)" CFLAGS="$(CFLAGS) $(FPC_FLAGS)" \
+	LDFLAGS="$(LDFLAGS) $(FPC_LINK)" MINK_CFLAGS="$(FPC_INCLUDES)" \
+	MINK_LIBS="$(OBJ)/libmink.a -pthread -lm"
+
+%:
+	dh $@
+
+$(OBJ)/%.o: %.c
+	mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(FPC_FLAGS) -D_GNU_SOURCE -DUSE_QCBOR $(FPC_INCLUDES) -c $< -o $@
+
+$(OBJ)/%.o: %.S
+	mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(ASFLAGS) -c $< -o $@
+
+$(OBJ)/libmink.a: $(PRIVATE_OBJ)
+	$(AR) crs $@ $^
+
+override_dh_auto_build: $(OBJ)/libmink.a
+	$(FPC_MAKE) marble-fpc-sensor
+
+override_dh_auto_install:
+	$(FPC_MAKE) PREFIX=/usr DESTDIR=$(CURDIR)/debian/marble-fpc-sensor install-fingerprint
+	install -d debian/marble-fpc-sensor/usr/share/doc/marble-fpc-sensor
+	if [ -d debian/marble-fpc-sensor/usr/share/doc/marble-fpc-test ]; then \
+		mv debian/marble-fpc-sensor/usr/share/doc/marble-fpc-test/* \
+			debian/marble-fpc-sensor/usr/share/doc/marble-fpc-sensor/; \
+		rmdir debian/marble-fpc-sensor/usr/share/doc/marble-fpc-test; \
+	fi
+	install -d debian/marble-fpc-sensor/usr/lib/systemd/system
+	cp -r debian/systemd/. debian/marble-fpc-sensor/usr/lib/systemd/system/
+	install -m 644 third_party/minkipc/LICENSE.txt debian/marble-fpc-sensor/usr/share/doc/marble-fpc-sensor/minkipc-LICENSE
+	install -m 644 third_party/quic-teec/LICENSE.txt debian/marble-fpc-sensor/usr/share/doc/marble-fpc-sensor/quic-teec-LICENSE
+	install -m 644 third_party/qcbor/LICENSE debian/marble-fpc-sensor/usr/share/doc/marble-fpc-sensor/QCBOR-LICENSE
+
+override_dh_installsystemd:
+	dh_installsystemd --no-enable --no-start --no-stop-on-upgrade
+
+override_dh_auto_clean:
+	$(MAKE) clean
+	rm -rf $(OBJ)

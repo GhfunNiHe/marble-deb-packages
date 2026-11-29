@@ -1,0 +1,54 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+set -eu
+
+if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
+    echo "Usage: $0 MARBLE_DEVICE_SUPPORT OUTPUT_DIR [DEPENDENCY_CHECKOUT_DIR]" >&2
+    exit 2
+fi
+support=$(realpath "$1")
+dest=$(realpath -m "$2")
+cache=
+if [ "$#" -eq 3 ]; then cache=$(realpath "$3"); fi
+overlay=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ -e "$dest" ]; then
+    echo "Source destination already exists: $dest" >&2
+    exit 1
+fi
+mkdir -p "$(dirname "$dest")"
+stage=$(mktemp -d "$(dirname "$dest")"/.marble-fpc-src.XXXXXXXX)
+trap 'rm -rf "$stage"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+src=$stage/source
+mkdir -p "$src/third_party"
+cp "$support/Makefile" "$src/"
+cp -r "$support/fingerprint" "$overlay/debian" "$src/"
+
+dependency() {
+    name=$1
+    url=$2
+    commit=$3
+    shift 3
+    if [ -n "$cache" ]; then
+        repo=$cache/$name
+        git -C "$repo" cat-file -e "$commit^{commit}"
+    else
+        repo=$stage/$name.git
+        git init -q --bare "$repo"
+        GIT_TERMINAL_PROMPT=0 timeout 120 git -C "$repo" fetch --quiet --depth=1 "$url" "$commit"
+    fi
+    mkdir "$src/third_party/$name"
+    git -C "$repo" archive "$commit" "$@" > "$stage/archive.tar"
+    tar -xf "$stage/archive.tar" -C "$src/third_party/$name"
+}
+
+dependency minkipc https://github.com/qualcomm/minkipc.git ce145804d9e994e0a7913f8d224d52e84bce6608 \
+    LICENSE.txt libminkadaptor/src libminkadaptor/include
+dependency quic-teec https://github.com/quic/quic-teec.git 34fa8197a34a06ec0187c2958c776f3c3a6b9ec1 \
+    LICENSE.txt libqcomtee/src libqcomtee/include
+dependency qcbor https://github.com/laurencelundblade/QCBOR.git 590a23daf65af068cee81555c597063150e23539 \
+    LICENSE src inc
+
+mv -T "$src" "$dest"

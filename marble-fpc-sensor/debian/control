@@ -1,0 +1,21 @@
+Source: marble-fpc-sensor
+Section: utils
+Priority: optional
+Maintainer: GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13), linux-libc-dev
+Standards-Version: 4.7.2
+Rules-Requires-Root: no
+Homepage: https://github.com/GhfunNiHe/marble-device-support
+
+Package: marble-fpc-sensor
+Architecture: arm64
+Depends: ${shlibs:Depends}, ${misc:Depends}, mount, util-linux
+Breaks: marble-fpc-test (<< 0.2-2~)
+Replaces: marble-fpc-test (<< 0.2-2~)
+Suggests: fprintd
+Description: FPC fingerprint sensor backend for Xiaomi marble
+ Claims the side-mounted Fingerprint Cards sensor through Qualcomm QTEE.
+ The helper reports contact and lift-off to libfprint, and installs systemd
+ integration so fprintd can access /dev/tee0 and read-only stock firmware.
+ The marble-fpc-test command-line diagnostic checks whether the stock signed
+ application responds to touch and generates distinct enrollment challenges.

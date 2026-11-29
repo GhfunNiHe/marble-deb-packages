@@ -14,6 +14,7 @@ env:
   SRC_MODEMMANAGER_REPO: ${{ inputs.modemmanager_src_repo || 'https://gitlab.freedesktop.org/mobile-broadband/ModemManager' }}
   SRC_MODEMMANAGER_REF: ${{ inputs.modemmanager_src_ref }}  # empty = modemmanager/COMMIT
   SRC_CALLAUDIOD_POOL: https://deb.debian.org/debian/pool/main/c/callaudiod
+  SRC_LIBFPRINT_POOL: https://deb.debian.org/debian/pool/main/libf/libfprint
   SRC_LIBSSC_REPO: ${{ inputs.libssc_src_repo || 'https://codeberg.org/DylanVanAssche/libssc' }}
   SRC_LIBSSC_REF: ${{ inputs.libssc_src_ref }}              # empty = v<changelog version>
   SRC_IIO_REPO: ${{ inputs.iio_src_repo || 'https://gitlab.freedesktop.org/hadess/iio-sensor-proxy' }}
@@ -30,7 +31,9 @@ on:
     paths:
       - 'network-manager/**'
       - 'marble-device-support/**'
+      - 'marble-fpc-sensor/**'
       - 'firmware-xiaomi-marble/**'
+      - 'libfprint/**'
       - 'libssc/**'
       - 'libqmi/**'
       - 'modemmanager/**'
@@ -147,6 +150,7 @@ jobs:
             libglib2.0-dev libprotobuf-c-dev libgstreamer-plugins-base1.0-dev \
             protobuf-compiler protobuf-c-compiler \
             libgudev-1.0-dev libpolkit-gobject-1-dev \
+            libgusb-dev libpixman-1-dev libssl-dev gir1.2-glib-2.0-dev \
             libappstream-dev libasound2-dev libpulse-dev \
             libqrtr-glib-dev libsystemd-dev libgirepository1.0-dev \
             gtk-doc-tools gi-docgen help2man valac xsltproc systemd-dev \
@@ -300,6 +304,35 @@ jobs:
           cd "$RUNNER_TEMP/build/marble-device-support"
           dpkg-buildpackage -b -us -uc
           cp "$RUNNER_TEMP/build"/*.deb "$GITHUB_WORKSPACE/out/"
+
+      # marble-fpc-sensor: FPC1540 QTEE helper and fprintd systemd integration,
+      # built separately from marble-device-support to isolate its static QTEE deps.
+      - name: "Build: marble-fpc-sensor"
+        run: |
+          mkdir -p "$RUNNER_TEMP/build/marble-fpc-sensor"
+          ./marble-fpc-sensor/prepare-source \
+            "$RUNNER_TEMP/build/marble-device-support" \
+            "$RUNNER_TEMP/build/marble-fpc-sensor/src"
+          cd "$RUNNER_TEMP/build/marble-fpc-sensor/src"
+          dpkg-buildpackage -b -us -uc
+          cp "$RUNNER_TEMP/build/marble-fpc-sensor"/marble-fpc-sensor_*.deb "$GITHUB_WORKSPACE/out/"
+
+      # libfprint: Debian overlay adding the marble_fpc platform reader driver.
+      - name: "Build: libfprint"
+        run: |
+          mkdir -p "$RUNNER_TEMP/build/libfprint/src"
+          cd "$RUNNER_TEMP/build/libfprint"
+          while read -r digest archive; do
+            wget -q -O "$archive" "$SRC_LIBFPRINT_POOL/$archive"
+          done < "$GITHUB_WORKSPACE/libfprint/SHA256SUMS"
+          sha256sum -c "$GITHUB_WORKSPACE/libfprint/SHA256SUMS"
+          tar -xf libfprint_*.orig.tar.xz -C src --strip-components=1
+          tar -xf libfprint_*.debian.tar.xz -C src
+          cp -a "$GITHUB_WORKSPACE/libfprint/debian/." src/debian/
+          cd src
+          DEB_BUILD_PROFILES=nocheck dpkg-buildpackage -B -us -uc
+          cp ../libfprint-2-2_*.deb ../libfprint-2-dev_*.deb ../gir1.2-fprint-2.0_*.deb \
+             "$GITHUB_WORKSPACE/out/"
 
       - name: "Build: modemmanager"
         run: |

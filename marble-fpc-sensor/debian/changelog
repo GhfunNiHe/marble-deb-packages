@@ -1,0 +1,9 @@
+marble-fpc-sensor (0.2-1+marble1) unstable; urgency=medium
+
+  * Rename package from marble-fpc-test to marble-fpc-sensor and declare
+    Breaks/Replaces for upgrades from local test builds.
+  * Provide libfprint with an exclusive QTEE session that checks the FPC
+    hardware ID and can report sensor-confirmed finger contact and lift-off.
+  * Make stock sensor firmware available read-only while fprintd uses it.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Sun, 29 Nov 2026 22:00:00 +0800
