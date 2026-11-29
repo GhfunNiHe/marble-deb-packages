@@ -1,0 +1,516 @@
+Description: Discover the physical Xiaomi marble FPC 1540 and report finger presence
+ Use the installed marble backend to authenticate the stock FPC application and
+ read the hardware ID. Monitor hardware-confirmed finger down/up transitions
+ while a client holds the reader. Require hardware authorization to enroll.
+Forwarded: no
+
+--- a/meson.build
++++ b/meson.build
+@@ -150,6 +150,10 @@
+     'elanspi'
+ ]
+ 
++if host_machine.system() == 'linux' and host_machine.cpu_family() == 'aarch64'
++    default_drivers += ['marble_fpc']
++endif
++
+ if have_spi
+     default_drivers += spi_drivers
+ endif
+@@ -211,6 +215,7 @@
+     'aes4000' : [ 'aeslib', 'aes3k' ],
+     'uru4000' : [ 'openssl' ],
+     'elanspi' : [ 'udev' ],
++    'marble_fpc' : [ 'udev' ],
+     'virtual_image'          : [ 'virtual' ],
+     'virtual_device'         : [ 'virtual' ],
+     'virtual_device_storage' : [ 'virtual' ],
+--- a/libfprint/meson.build
++++ b/libfprint/meson.build
+@@ -133,6 +133,7 @@
+         [ 'drivers/elan.c' ],
+     'elanmoc' :
+         [ 'drivers/elanmoc/elanmoc.c' ],
++    'marble_fpc' : [ 'drivers/marble_fpc.c' ],
+     'elanspi' :
+         [ 'drivers/elanspi.c' ],
+     'nb1010' :
+--- a/libfprint/fpi-device.h
++++ b/libfprint/fpi-device.h
+@@ -27,6 +27,7 @@
+ /**
+  * FpiDeviceUdevSubtypeFlags:
+  * @FPI_DEVICE_UDEV_SUBTYPE_SPIDEV: The device requires an spidev node
++ * @FPI_DEVICE_UDEV_SUBTYPE_PLATFORM: The device requires a named platform device
+  * @FPI_DEVICE_UDEV_SUBTYPE_HIDRAW: The device requires a hidraw node
+  *
+  * Bitfield of required hardware resources for a udev-backed device.
+@@ -34,6 +35,7 @@
+ typedef enum {
+   FPI_DEVICE_UDEV_SUBTYPE_SPIDEV = 1 << 0,
+   FPI_DEVICE_UDEV_SUBTYPE_HIDRAW = 1 << 1,
++  FPI_DEVICE_UDEV_SUBTYPE_PLATFORM = 1 << 2,
+ } FpiDeviceUdevSubtypeFlags;
+ 
+ /**
+@@ -59,6 +61,7 @@
+     {
+       FpiDeviceUdevSubtypeFlags udev_types;
+       const gchar              *spi_acpi_id;
++      const gchar              *platform_name;
+       struct
+       {
+         guint pid;
+--- a/libfprint/fp-context.c
++++ b/libfprint/fp-context.c
+@@ -493,6 +493,15 @@
+         for (entry = cls->id_table; entry->udev_types; entry++)
+           {
+             GList *matched_spidev = NULL, *matched_hidraw = NULL;
++            g_autoptr(GUdevDevice) platform = NULL;
++
++            if (entry->udev_types & FPI_DEVICE_UDEV_SUBTYPE_PLATFORM)
++              {
++                platform =
++                  g_udev_client_query_by_subsystem_and_name (udev_client, "platform", entry->platform_name);
++                if (!platform || !g_udev_device_get_driver (platform))
++                  continue;
++              }
+ 
+             if (entry->udev_types & FPI_DEVICE_UDEV_SUBTYPE_SPIDEV)
+               {
+@@ -537,6 +546,7 @@
+                                         async_device_init_done_cb,
+                                         context,
+                                         "fpi-driver-data", entry->driver_data,
++                                        "fpi-udev-data-platform", platform ? g_udev_device_get_sysfs_path (platform) : NULL,
+                                         "fpi-udev-data-spidev", (matched_spidev ? g_udev_device_get_device_file (matched_spidev->data) : NULL),
+                                         "fpi-udev-data-hidraw", (matched_hidraw ? g_udev_device_get_device_file (matched_hidraw->data) : NULL),
+                                         NULL);
+--- a/libfprint/fp-device-private.h
++++ b/libfprint/fp-device-private.h
+@@ -49,6 +49,7 @@
+   {
+     gchar *spidev_path;
+     gchar *hidraw_path;
++    gchar *platform_path;
+   } udev_data;
+ 
+   gboolean        is_removed;
+--- a/libfprint/fp-device.c
++++ b/libfprint/fp-device.c
+@@ -53,6 +53,7 @@
+   PROP_FPI_USB_DEVICE,
+   PROP_FPI_UDEV_DATA_SPIDEV,
+   PROP_FPI_UDEV_DATA_HIDRAW,
++  PROP_FPI_UDEV_DATA_PLATFORM,
+   PROP_FPI_DRIVER_DATA,
+   N_PROPS
+ };
+@@ -165,7 +166,12 @@
+   FpDeviceClass *cls = FP_DEVICE_GET_CLASS (self);
+   FpDevicePrivate *priv = fp_device_get_instance_private (self);
+ 
+-  g_assert (cls->features != FP_DEVICE_FEATURE_NONE);
++  /* Presence-only platform devices still implement probing and exclusive
++   * open/close while advertising no biometric operation. */
++  g_assert (cls->features != FP_DEVICE_FEATURE_NONE ||
++            (cls->type == FP_DEVICE_TYPE_UDEV &&
++             cls->id_table && (cls->id_table[0].udev_types & FPI_DEVICE_UDEV_SUBTYPE_PLATFORM) &&
++             cls->probe && cls->open && cls->close && cls->enroll));
+ 
+   priv->type = cls->type;
+   if (cls->nr_enroll_stages)
+@@ -234,6 +240,7 @@
+   g_clear_pointer (&priv->virtual_env, g_free);
+   g_clear_pointer (&priv->udev_data.spidev_path, g_free);
+   g_clear_pointer (&priv->udev_data.hidraw_path, g_free);
++  g_clear_pointer (&priv->udev_data.platform_path, g_free);
+ 
+   G_OBJECT_CLASS (fp_device_parent_class)->finalize (object);
+ }
+@@ -304,6 +311,13 @@
+         g_value_set_string (value, NULL);
+       break;
+ 
++    case PROP_FPI_UDEV_DATA_PLATFORM:
++      if (cls->type == FP_DEVICE_TYPE_UDEV)
++        g_value_set_string (value, priv->udev_data.platform_path);
++      else
++        g_value_set_string (value, NULL);
++      break;
++
+     default:
+       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
+     }
+@@ -346,6 +360,13 @@
+     case PROP_FPI_UDEV_DATA_HIDRAW:
+       if (cls->type == FP_DEVICE_TYPE_UDEV)
+         priv->udev_data.hidraw_path = g_value_dup_string (value);
++      else
++        g_assert (g_value_get_string (value) == NULL);
++      break;
++
++    case PROP_FPI_UDEV_DATA_PLATFORM:
++      if (cls->type == FP_DEVICE_TYPE_UDEV)
++        priv->udev_data.platform_path = g_value_dup_string (value);
+       else
+         g_assert (g_value_get_string (value) == NULL);
+       break;
+@@ -582,6 +603,19 @@
+                          G_PARAM_STATIC_STRINGS | G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY);
+ 
+   /**
++   * FpDevice::fpi-udev-data-platform: (skip)
++   *
++   * Sysfs path to the matched platform device.
++   *
++   * Stability: private
++   */
++  properties[PROP_FPI_UDEV_DATA_PLATFORM] =
++    g_param_spec_string ("fpi-udev-data-platform",
++                         "Platform device path", "Private: Sysfs path to the platform device",
++                         NULL,
++                         G_PARAM_STATIC_STRINGS | G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY);
++
++  /**
+    * FpDevice::fpi-driver-data: (skip)
+    *
+    * This property is only for internal purposes.
+--- a/libfprint/fpi-device.c
++++ b/libfprint/fpi-device.c
+@@ -421,7 +421,7 @@
+  * Get a subtype-specific hardware resource for this #FpDevice. Only permissible to call if the
+  * #FpDevice is of type %FP_DEVICE_TYPE_UDEV.
+  *
+- * Returns: Depends on @subtype; for SPIDEV/HIDRAW returns a path to the relevant device.
++ * Returns: Depends on @subtype; SPIDEV/HIDRAW provide a device node; PLATFORM provides a sysfs path.
+  */
+ gpointer
+ fpi_device_get_udev_data (FpDevice *device, FpiDeviceUdevSubtypeFlags subtype)
+@@ -433,6 +433,9 @@
+ 
+   switch (subtype)
+     {
++    case FPI_DEVICE_UDEV_SUBTYPE_PLATFORM:
++      return priv->udev_data.platform_path;
++
+     case FPI_DEVICE_UDEV_SUBTYPE_HIDRAW:
+       return priv->udev_data.hidraw_path;
+ 
+--- /dev/null
++++ b/libfprint/drivers/marble_fpc.c
+@@ -0,0 +1,313 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* Side-mounted FPC 1540 on Xiaomi marble. The backend owns the QTEE session. */
++#define FP_COMPONENT "marble_fpc"
++
++#include "drivers_api.h"
++#include <errno.h>
++#include <gio/gunixinputstream.h>
++#include <signal.h>
++#include <string.h>
++
++#define HELPER "/usr/libexec/marble-fpc-sensor"
++#define FIRMWARE "/run/marble/fingerprint/firmware/image"
++
++G_DECLARE_FINAL_TYPE (FpiDeviceMarbleFpc, fpi_device_marble_fpc, FPI, DEVICE_MARBLE_FPC, FpDevice)
++struct _FpiDeviceMarbleFpc
++{
++  FpDevice     parent;
++  GSubprocess *child;
++  GSource     *input;
++  GSource     *deadline;
++  GError      *failure;
++  gboolean     ready;
++  gboolean     watching;
++  gboolean     present;
++  gboolean     closing;
++  gboolean     acknowledged_close;
++  gboolean     reaping;
++};
++G_DEFINE_TYPE (FpiDeviceMarbleFpc, fpi_device_marble_fpc, FP_TYPE_DEVICE)
++
++static gboolean
++compatible (const gchar *file, const gchar *name)
++{
++  g_autofree gchar *buf = NULL;
++  gsize len;
++
++  if (!g_file_get_contents (file, &buf, &len, NULL))
++    return FALSE;
++  for (gsize i = 0; i < len; i += strlen (buf + i) + 1)
++    if (g_str_equal (buf + i, name))
++      return TRUE;
++  return FALSE;
++}
++
++static void
++clear_deadline (FpiDeviceMarbleFpc *self)
++{
++  g_clear_pointer (&self->deadline, g_source_destroy);
++}
++
++static void
++child_exited (GObject *source, GAsyncResult *result, gpointer data)
++{
++  g_autoptr(FpiDeviceMarbleFpc) self = data;
++  FpDevice *device = FP_DEVICE (self);
++  g_autoptr(GError) error = NULL;
++
++  g_subprocess_wait_check_finish (G_SUBPROCESS (source), result, &error);
++  clear_deadline (self);
++  g_clear_object (&self->child);
++  self->reaping = FALSE;
++  if (self->failure)
++    {
++      g_clear_error (&error);
++      error = g_steal_pointer (&self->failure);
++    }
++  else if (!error && !self->acknowledged_close)
++    error = fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO, "FPC sensor session ended unexpectedly");
++
++  fpi_device_report_finger_status (device, FP_FINGER_STATUS_NONE);
++  FpiDeviceAction action = fpi_device_get_current_action (device);
++  if (action == FPI_DEVICE_ACTION_PROBE)
++    fpi_device_probe_complete (device, "marble-fpc1540", NULL, g_steal_pointer (&error));
++  else if (action == FPI_DEVICE_ACTION_OPEN)
++    {
++      if (!error)
++        error = fpi_device_error_new (FP_DEVICE_ERROR_PROTO);
++      fpi_device_open_complete (device, g_steal_pointer (&error));
++    }
++  else if (action == FPI_DEVICE_ACTION_CLOSE)
++    fpi_device_close_complete (device, g_steal_pointer (&error));
++  else if (error)
++    g_warning ("FPC sensor session stopped: %s", error->message);
++}
++
++static void
++reap_timeout (FpDevice *device, gpointer unused)
++{
++  FpiDeviceMarbleFpc *self = FPI_DEVICE_MARBLE_FPC (device);
++  self->deadline = NULL;
++  g_subprocess_force_exit (self->child);
++}
++
++static void
++end_session (FpiDeviceMarbleFpc *self, GError *error)
++{
++  self->reaping = TRUE;
++  self->failure = error;
++  clear_deadline (self);
++  if (self->input)
++    {
++      g_source_destroy (self->input);
++      g_clear_pointer (&self->input, g_source_unref);
++    }
++  g_output_stream_close (g_subprocess_get_stdin_pipe (self->child), NULL, NULL);
++  if (error)
++    g_subprocess_send_signal (self->child, SIGTERM);
++  self->deadline = fpi_device_add_timeout (FP_DEVICE (self), 5000, reap_timeout, NULL, NULL);
++  g_subprocess_wait_check_async (self->child, NULL, child_exited, g_object_ref (self));
++}
++
++static void
++command_timeout (FpDevice *device, gpointer unused)
++{
++  FpiDeviceMarbleFpc *self = FPI_DEVICE_MARBLE_FPC (device);
++  self->deadline = NULL;
++  end_session (self, fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO, "Timed out waiting for the FPC sensor"));
++}
++
++static gboolean
++command (FpiDeviceMarbleFpc *self, const gchar *line, GError **error)
++{
++  return g_output_stream_write_all (g_subprocess_get_stdin_pipe (self->child), line,
++                                    strlen (line), NULL, NULL, error);
++}
++
++static gboolean
++handle_line (FpiDeviceMarbleFpc *self, const gchar *line, GError **error)
++{
++  FpDevice *device = FP_DEVICE (self);
++  if (g_str_has_prefix (line, "ERROR "))
++    {
++      guint64 code;
++      if (!g_ascii_string_to_unsigned (line + 6, 10, 1, G_MAXINT, &code, NULL))
++        goto invalid;
++      *error = fpi_device_error_new_msg (code == EBUSY || code == EAGAIN ? FP_DEVICE_ERROR_BUSY :
++                                         FP_DEVICE_ERROR_GENERAL,
++                                         "FPC sensor: %s", g_strerror (code));
++      return FALSE;
++    }
++
++  if (!self->ready && g_str_equal (line, "READY"))
++    {
++      self->ready = TRUE;
++      if (fpi_device_get_current_action (device) == FPI_DEVICE_ACTION_PROBE)
++        {
++          self->closing = TRUE;
++          return command (self, "CLOSE\n", error);
++        }
++      return command (self, "WATCH\n", error);
++    }
++  if (self->ready && g_str_equal (line, "ARMED"))
++    {
++      if (!self->watching && !self->closing)
++        {
++          self->watching = TRUE;
++          clear_deadline (self);
++          fpi_device_open_complete (device, NULL);
++        }
++      return TRUE;
++    }
++  if (self->watching && (g_str_equal (line, "PRESENT") || g_str_equal (line, "ABSENT")))
++    {
++      self->present = g_str_equal (line, "PRESENT");
++      if (!self->closing)
++        fpi_device_report_finger_status (device, self->present ? FP_FINGER_STATUS_PRESENT : FP_FINGER_STATUS_NONE);
++      return TRUE;
++    }
++  if (self->closing && g_str_equal (line, "OK"))
++    {
++      self->acknowledged_close = TRUE;
++      return TRUE;
++    }
++
++invalid:
++  *error = fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO, "Unexpected response from the FPC sensor helper");
++  return FALSE;
++}
++
++static gboolean
++input_ready (GIOChannel *channel, GIOCondition condition, gpointer data)
++{
++  FpiDeviceMarbleFpc *self = data;
++  for (;;)
++    {
++      g_autofree gchar *line = NULL;
++      g_autoptr(GError) error = NULL;
++      gsize len = 0;
++      GIOStatus status = g_io_channel_read_line (channel, &line, &len, NULL, &error);
++      if (status == G_IO_STATUS_AGAIN && !(condition & (G_IO_HUP | G_IO_ERR)))
++        return G_SOURCE_CONTINUE;
++      if (status == G_IO_STATUS_NORMAL && len && line[len - 1] == '\n')
++        {
++          line[len - 1] = '\0';
++          if (handle_line (self, line, &error))
++            continue;
++        }
++      end_session (self, g_steal_pointer (&error));
++      return G_SOURCE_REMOVE;
++    }
++}
++
++static void
++start_session (FpDevice *device)
++{
++  FpiDeviceMarbleFpc *self = FPI_DEVICE_MARBLE_FPC (device);
++  g_autoptr(GError) error = NULL;
++  g_autoptr(GIOChannel) io = NULL;
++
++  const char *platform = fpi_device_get_udev_data (device, FPI_DEVICE_UDEV_SUBTYPE_PLATFORM);
++  g_autofree gchar *node = g_build_filename (platform, "of_node", "compatible", NULL);
++  if (!compatible ("/sys/firmware/devicetree/base/compatible", "xiaomi,marble") ||
++      !compatible (node, "fpc,fpc1020") ||
++      !g_file_test (HELPER, G_FILE_TEST_IS_EXECUTABLE))
++    {
++      fpi_device_action_error (device, fpi_device_error_new (FP_DEVICE_ERROR_NOT_SUPPORTED));
++      return;
++    }
++  self->ready = self->watching = self->present = self->closing = self->acknowledged_close = FALSE;
++  self->child = g_subprocess_new (G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE,
++                                  &error, HELPER, "--session", FIRMWARE, NULL);
++  if (!self->child)
++    {
++      fpi_device_action_error (device, g_steal_pointer (&error));
++      return;
++    }
++  int fd = g_unix_input_stream_get_fd (G_UNIX_INPUT_STREAM (g_subprocess_get_stdout_pipe (self->child)));
++  io = g_io_channel_unix_new (fd);
++  if (g_io_channel_set_encoding (io, NULL, &error) == G_IO_STATUS_ERROR ||
++      g_io_channel_set_flags (io, g_io_channel_get_flags (io) | G_IO_FLAG_NONBLOCK, &error) == G_IO_STATUS_ERROR)
++    {
++      end_session (self, g_steal_pointer (&error));
++      return;
++    }
++  self->input = g_io_create_watch (io, G_IO_IN | G_IO_ERR | G_IO_HUP);
++  g_source_set_callback (self->input, G_SOURCE_FUNC (input_ready), self, NULL);
++  g_source_attach (self->input, g_main_context_get_thread_default ());
++  self->deadline = fpi_device_add_timeout (device, 15000, command_timeout, NULL, NULL);
++}
++
++static void
++close_sensor (FpDevice *device)
++{
++  FpiDeviceMarbleFpc *self = FPI_DEVICE_MARBLE_FPC (device);
++  g_autoptr(GError) error = NULL;
++  if (!self->child)
++    {
++      fpi_device_close_complete (device, NULL);
++      return;
++    }
++  if (self->reaping)
++    return;
++  self->closing = TRUE;
++  if (!command (self, "CLOSE\n", &error))
++    {
++      end_session (self, g_steal_pointer (&error));
++      return;
++    }
++  self->deadline = fpi_device_add_timeout (device, 10000, command_timeout, NULL, NULL);
++}
++
++static void
++enroll (FpDevice *device)
++{
++  FpiDeviceMarbleFpc *self = FPI_DEVICE_MARBLE_FPC (device);
++  fpi_device_enroll_complete (device, NULL,
++                              fpi_device_error_new_msg (FP_DEVICE_ERROR_NOT_SUPPORTED,
++                                                        "FPC enrollment requires hardware-backed user authorization"));
++  if (self->child && self->present)
++    fpi_device_report_finger_status (device, FP_FINGER_STATUS_PRESENT);
++}
++
++static void
++dispose (GObject *object)
++{
++  FpiDeviceMarbleFpc *self = FPI_DEVICE_MARBLE_FPC (object);
++  clear_deadline (self);
++  if (self->input)
++    {
++      g_source_destroy (self->input);
++      g_clear_pointer (&self->input, g_source_unref);
++    }
++  if (self->child)
++    g_output_stream_close (g_subprocess_get_stdin_pipe (self->child), NULL, NULL);
++  g_clear_object (&self->child);
++  g_clear_error (&self->failure);
++  G_OBJECT_CLASS (fpi_device_marble_fpc_parent_class)->dispose (object);
++}
++
++static void
++fpi_device_marble_fpc_init (FpiDeviceMarbleFpc *self)
++{
++}
++
++static void
++fpi_device_marble_fpc_class_init (FpiDeviceMarbleFpcClass *klass)
++{
++  static const FpIdEntry ids[] = {
++    { .udev_types = FPI_DEVICE_UDEV_SUBTYPE_PLATFORM, .platform_name = "fingerprint-fpc" },
++    { .udev_types = 0 },
++  };
++  FpDeviceClass *device = FP_DEVICE_CLASS (klass);
++  G_OBJECT_CLASS (klass)->dispose = dispose;
++  device->id = FP_COMPONENT;
++  device->full_name = "FPC 1540";
++  device->type = FP_DEVICE_TYPE_UDEV;
++  device->id_table = ids;
++  device->scan_type = FP_SCAN_TYPE_PRESS;
++  device->probe = start_session;
++  device->open = start_session;
++  device->close = close_sensor;
++  device->enroll = enroll;
++}
