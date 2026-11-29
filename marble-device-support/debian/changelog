@@ -1,3 +1,11 @@
+marble-device-support (1.0.0-35) UNRELEASED; urgency=medium
+
+  * Read the onboard Bluetooth controller's public address from the modem
+    with qmicli. Devices paired with the previous address may need to be
+    paired again after the controller restarts.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Sun, 29 Nov 2026 14:01:00 +0800
+
 marble-device-support (1.0.0-34) UNRELEASED; urgency=medium
 
   * Remove the kernel log watcher that restarted hexagonrpcd after an SLPI
