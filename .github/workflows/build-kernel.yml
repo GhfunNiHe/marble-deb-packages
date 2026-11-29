@@ -25,12 +25,12 @@ on:
       kernel_src_ref:
         description: 'linux-marble 的分支/tag/提交'
         type: string
-        default: 'marble-7.2'
+        default: 'marble-7.3'
 
 # Source parameters: repo URL and ref (branch, tag or commit), empty ref keeps the default.
 env:
   SRC_KERNEL_REPO: ${{ inputs.kernel_src_repo || 'https://github.com/GhfunNiHe/linux-marble' }}
-  SRC_KERNEL_REF: ${{ inputs.kernel_src_ref || 'marble-7.2' }}
+  SRC_KERNEL_REF: ${{ inputs.kernel_src_ref || 'marble-7.3' }}
 
 # Kernel rebuilds supersede each other; never queue them up.
 concurrency:

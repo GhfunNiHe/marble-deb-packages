@@ -1,7 +1,7 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: linux-marble
 Upstream-Contact: Tatsuki Tanaka <tatsuki@tanakatatsuki.dev>
-Source: https://github.com/GhfunNiHe/linux-marble/tree/marble-7.2
+Source: https://github.com/GhfunNiHe/linux-marble/tree/marble-7.3
 Comment: Based on Tatsuki Tanaka's iLtanaka/linux-marble port. The GC02M1
  driver and marble front and macro camera integration come from LazyBonesLZY
  (https://github.com/LazyBonesLZY/linux-marble/tree/marble-7.2). Shandorman

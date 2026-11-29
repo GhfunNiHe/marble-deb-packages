@@ -1,3 +1,15 @@
+linux-xiaomi-marble (7.3.6+marble1) unstable; urgency=medium
+
+  * Rebase the marble kernel package onto Linux 7.3.6 (branch marble-7.3),
+    carrying forward the four-camera stack, NFC/IR, fuel gauge and MiPPS
+    authentication, side fingerprint sensors, QTEE, and M16T 60/90/120 Hz
+    refresh rate support.
+  * Port the PM8350B haptics SoundWire reset, SoundWire v1.7 EE1 FIFO/IRQ
+    layout, and wired-headphone call route (PCM 12) to 7.3.6.
+  * Build the Open vSwitch datapath as a module (CONFIG_OPENVSWITCH=m).
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Sun, 29 Nov 2026 20:53:00 +0800
+
 linux-xiaomi-marble (7.2.8+marble6) UNRELEASED; urgency=medium
 
   * Enable LazyBonesLZY's marble port of the FPC 1540, Goodix 3626 and
@@ -13,6 +25,7 @@ linux-xiaomi-marble (7.2.8+marble6) UNRELEASED; urgency=medium
   * Use the sleepable GPIO read for the FPC interrupt line after reset and
     when reporting its level through sysfs.
   * Add 60 and 90 Hz modes to the M16T panel, keeping 120 Hz preferred.
+  * Build the Open vSwitch datapath as a module for ovs-vswitchd.
 
  -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Sat, 28 Nov 2026 09:38:28 +0800
 

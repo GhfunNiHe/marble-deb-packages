@@ -1,6 +1,6 @@
 #!/usr/bin/make -f
 
-KERNEL_VER = 7.2.8
+KERNEL_VER = 7.3.6
 KERNEL_ARCH = arm64
 SOC = sm8475
 PKG = linux-xiaomi-marble
