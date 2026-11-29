@@ -1,3 +1,10 @@
+marble-device-support (1.0.0-34) UNRELEASED; urgency=medium
+
+  * Remove the kernel log watcher that restarted hexagonrpcd after an SLPI
+    crash. Stop the old service and clear its enablement on upgrade.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Sun, 29 Nov 2026 13:25:00 +0800
+
 marble-device-support (1.0.0-33) UNRELEASED; urgency=medium
 
   * Configure the onboard Bluetooth controller with the factory address

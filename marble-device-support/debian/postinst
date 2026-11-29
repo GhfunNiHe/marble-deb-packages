@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = configure ] && [ -n "${2:-}" ] && dpkg --compare-versions "$2" lt '1.0.0-34~'; then
+    unit=marble-sensors-watch.service
+    if [ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ] &&
+        [ "$(systemctl --system show --property=ActiveState --value "$unit")" != inactive ]; then
+        deb-systemd-invoke stop "$unit" >/dev/null || true
+    fi
+    deb-systemd-helper purge "$unit" >/dev/null
+fi
+
+#DEBHELPER#
