@@ -1,0 +1,136 @@
+Description: give up when the SSC sensor service never becomes available
+ Ported from Debian's libssc 0.4.4-2.1 package. The original patch is
+ written against the upstream g_clear_signal_handler cleanup; adapt it
+ to this tree's existing report_id handling.
+Forwarded: https://codeberg.org/DylanVanAssche/libssc/pulls/133
+Author: Guido Günther <agx@sigxcpu.org>
+--- a/src/libssc-sensor.c
++++ b/src/libssc-sensor.c
+@@ -23,6 +23,7 @@
+ #include "libssc-sensor.h"
+ 
+ #define MAX_RETRIES 100
++#define SENSOR_SERVICE_TIMEOUT_S 30
+ 
+ enum {
+ 	PROP_NAME = 1,
+@@ -62,6 +63,7 @@
+ 	gboolean attr_populated;
+ 	gboolean service_available;
+ 	guint service_retries;
++	guint discovery_timeout_id;
+ } SSCSensorPrivate;
+ 
+ static void async_initable_iface_init (GAsyncInitableIface *iface);
+@@ -77,6 +79,9 @@
+ discover (SSCSensor *self, GTask *task);
+ 
+ static void
++sensor_service_discovery_timeout (gpointer user_data);
++
++static void
+ attribute (SSCSensor *self, GTask *task);
+ 
+ static void
+@@ -301,6 +306,7 @@
+ 			ssc_suid_response__free_unpacked (suid_msg, NULL);
+ 			g_debug ("'registry' sensor available, discovering sensor now");
+ 
++			g_clear_handle_id (&priv->discovery_timeout_id, g_source_remove);
+ 			discover(ctx->sensor, ctx->task);
+ 			return;
+ 		}
+@@ -311,6 +317,7 @@
+ 
+ 			/* Fail to discover when service is not available after 100s */
+ 			if (priv->service_retries >= MAX_RETRIES) {
++				g_clear_handle_id (&priv->discovery_timeout_id, g_source_remove);
+ 				g_signal_handler_disconnect (self, priv->report_id);
+ 				priv->report_id = 0;
+ 
+@@ -360,6 +367,7 @@
+ 				return;
+ 			}
+ 
++			g_clear_handle_id (&priv->discovery_timeout_id, g_source_remove);
+ 			g_signal_handler_disconnect (self, priv->report_id);
+ 			priv->report_id = 0;
+ 
+@@ -449,6 +457,7 @@
+ 
+ 		/* Sensor initialized, complete task and stop listening */
+ 		if (ctx->task) {
++			g_clear_handle_id (&priv->discovery_timeout_id, g_source_remove);
+ 			g_signal_handler_disconnect (self, priv->report_id);
+ 			priv->report_id = 0;
+ 			g_task_return_boolean (ctx->task, attributes_populated);
+@@ -477,6 +486,7 @@
+ 
+ 		/* Configuration updated, complete task and stop listening */
+ 		if (ctx->task) {
++			g_clear_handle_id (&priv->discovery_timeout_id, g_source_remove);
+ 			g_signal_handler_disconnect (self, priv->report_id);
+ 			priv->report_id = 0;
+ 			g_task_return_boolean (ctx->task, TRUE);
+@@ -496,6 +506,7 @@
+ 		g_debug ("Measurement received for '%s' sensor (%" G_GUINT64_FORMAT " %" G_GUINT64_FORMAT "), assuming enabled", priv->data_type, priv->uid_high, priv->uid_low);
+ 
+ 		if (ctx->task) {
++			g_clear_handle_id (&priv->discovery_timeout_id, g_source_remove);
+ 			g_signal_handler_disconnect (self, priv->report_id);
+ 			priv->report_id = 0;
+ 			g_task_return_boolean (ctx->task, TRUE);
+@@ -614,6 +625,34 @@
+ /*****************************************************************************/
+ 
+ static void
++sensor_service_discovery_timeout (gpointer user_data)
++{
++	ReportReceivedContext *ctx = user_data;
++	SSCSensorPrivate *priv = ssc_sensor_get_instance_private (ctx->sensor);
++	GError *error = NULL;
++
++	if (!priv->discovery_timeout_id)
++		return;
++
++	priv->discovery_timeout_id = 0;
++
++	if (priv->report_id) {
++		g_signal_handler_disconnect (priv->client, priv->report_id);
++		priv->report_id = 0;
++	}
++
++	g_set_error_literal (&error, ssc_sensor_error_quark (), SSC_SENSOR_ERROR_NO_SERVICE,
++			     "Sensor service discovery timed out");
++	g_warning ("'registry' sensor unavailable after %ds, is hexagonrpcd running?",
++		   SENSOR_SERVICE_TIMEOUT_S);
++	g_task_return_error (ctx->task, error);
++	g_clear_object (&ctx->task);
++	g_slice_free (ReportReceivedContext, ctx);
++}
++
++/*****************************************************************************/
++
++static void
+ wait_for_sensor_service_ready (SSCClient *self, GAsyncResult *result, gpointer user_data)
+ {
+ 	GError *error = NULL;
+@@ -701,6 +740,9 @@
+ 	/* Wait for sensor service before discovering sensor */
+ 	priv->service_available = FALSE;
+ 	priv->service_retries = 0;
++	priv->discovery_timeout_id = g_timeout_add_seconds_once (SENSOR_SERVICE_TIMEOUT_S,
++								 sensor_service_discovery_timeout,
++								 ctx);
+ 	wait_for_sensor_service (self, task);
+ }
+ 
+@@ -804,6 +846,8 @@
+ 	SSCSensor *self = SSC_SENSOR (object);
+ 	SSCSensorPrivate *priv = ssc_sensor_get_instance_private (self);
+ 
++	g_clear_handle_id (&priv->discovery_timeout_id, g_source_remove);
++
+ 	if (priv->name)
+ 		g_free (priv->name);
+ 

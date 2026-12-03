@@ -2,3 +2,4 @@ wait-for-qmi-service.patch
 0002-libssc-marble-light-stream.patch
 0003-libssc-light-trim-padding.patch
 0004-meson-custom-target-depends.patch
+0005-sensor-give-up-when-server-never-becomes-available.patch

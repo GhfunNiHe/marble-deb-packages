@@ -1,3 +1,11 @@
+libssc (0.4.4-8) unstable; urgency=medium
+
+  * Port Debian's sensor-Give-up-when-server-never-becomes-available.patch:
+    add a 30 second timeout for 'registry' sensor discovery so a missing
+    SSC service cannot leave discovery waiting indefinitely.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Thu, 03 Dec 2026 07:20:00 +0800
+
 libssc (0.4.4-7) unstable; urgency=medium
 
   * Prefer the TCS3701 ambient_light_cal_strm channel on Xiaomi marble,
