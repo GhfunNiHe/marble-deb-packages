@@ -2,6 +2,13 @@ Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: firmware-xiaomi-marble
 Source: https://github.com/iLtanaka/firmware-xiaomi-marble
 
+Files: debian/firmware/*
+Copyright: Qualcomm Technologies, Inc. and Xiaomi Inc.
+License: proprietary
+ Proprietary signed ADSP firmware extracted from the stock firmware of the
+ Redmi Note 12 Turbo. The blobs are kept byte-for-byte; no modification,
+ relicensing or standalone redistribution.
+
 Files: *
 Copyright: Qualcomm Technologies, Inc. and Xiaomi Inc.
 License: proprietary

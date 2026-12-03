@@ -1,3 +1,11 @@
+firmware-xiaomi-marble (20261008-2) UNRELEASED; urgency=medium
+
+  * Replace the ADSP image with the Redmi Note 12 Turbo stock build. The
+    upstream Poco F5 image disables SMART BATT for M16T cells, which makes
+    third-party batteries report a badly overestimated state of charge.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Thu, 03 Dec 2026 08:20:00 +0800
+
 firmware-xiaomi-marble (20261008-1) UNRELEASED; urgency=medium
 
   * Generate the missing WCD9385 RX0 ALSA playback graph using the SM8450
