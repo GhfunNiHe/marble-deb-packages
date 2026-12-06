@@ -19,6 +19,7 @@ Depends:
  udev,
  ${shlibs:Depends},
  ${misc:Depends},
+Conflicts: fastrpc-support
 Description: Daemon to communicate with Qualcomm DSPs
  Qualcomm processors include Digital Signal Processors (DSP) which can be
  accessed from Linux using the FastRPC protocol. This protocol is used to

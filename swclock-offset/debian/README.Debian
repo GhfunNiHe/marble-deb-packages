@@ -1,0 +1,27 @@
+swclock-offset on Debian and Ubuntu
+=================================
+
+The persistent offset is stored in /var/lib/swclock-offset/offset-storage.
+The boot service combines it with the current read-only RTC count, preserving
+time elapsed while the operating system was off. This sets the system clock;
+it does not make the hardware RTC writable.
+
+The local boot drop-in loads rtc-pm8xxx before running fake-hwclock's saved
+date fallback, then the offset restore command. These steps belong to this
+package and do not add dependencies to marble-device-support.
+
+The package enables its boot service, shutdown service and periodic save
+timer without running them during installation or upgrades. The timer uses
+the existing shutdown save command, starting 30 seconds after boot and then
+once a minute. Initial synchronization and drift correction still require a
+correct external time source such as NTP.
+
+The save command updates the offset only while systemd reports NTP
+synchronization. Until then it keeps the existing record. Stored values are
+validated before restoration; an RTC count lower than the saved sample is
+treated as a reset, and the old offset is skipped pending synchronization.
+
+Removal stops the units without restoring or saving time. Purge removes
+their recorded enablement. Both operations preserve the saved offset. To discard it
+after removing the package, remove /var/lib/swclock-offset/offset-storage
+and its now-empty directory.

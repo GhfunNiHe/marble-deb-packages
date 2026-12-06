@@ -1,3 +1,10 @@
+hexagonrpc (0.4.0-3marble1) unstable; urgency=medium
+
+  * Declare a conflict with fastrpc-support: its sdsprpcd daemon competes
+    with hexagonrpcd on /dev/fastrpc-sdsp on marble.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Fri, 04 Dec 2026 06:56:00 +0800
+
 hexagonrpc (0.4.0-2marble1) unstable; urgency=medium
 
   * Expose sns_reg_version alongside the prebuilt registry so the sensor DSP

@@ -1,0 +1,9 @@
+swclock-offset (0.3.0-1+marble1) unstable; urgency=medium
+
+  * Package upstream swclock-offset for Debian and Ubuntu systemd systems.
+  * Keep the RTC offset in persistent state under /var/lib/swclock-offset.
+  * Enable boot and shutdown units without changing time during installation.
+  * Periodically save the offset with the existing shutdown command.
+  * Load the PMIC RTC before restoring time and retain fake-hwclock fallback.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Mon, 07 Dec 2026 00:40:00 +0800

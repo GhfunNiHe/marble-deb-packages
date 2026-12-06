@@ -1,0 +1,28 @@
+Source: swclock-offset
+Section: admin
+Priority: optional
+Maintainer: GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>
+Build-Depends:
+ debhelper-compat (= 13),
+Standards-Version: 4.6.2
+Rules-Requires-Root: no
+Homepage: https://gitlab.nura.eco/nura/swclock-offset
+Vcs-Git: https://github.com/GhfunNiHe/marble-deb-packages.git
+
+Package: swclock-offset
+Architecture: all
+Multi-Arch: foreign
+Depends:
+ coreutils,
+ fake-hwclock,
+ kmod,
+ systemd,
+ ${misc:Depends},
+Description: Restore system time using an offset to a read-only RTC
+ Some devices provide a real-time clock which keeps counting while powered
+ off, but whose time cannot be set by the operating system. This package
+ saves the difference between the system time and the RTC count periodically
+ and at shutdown, and uses it to restore the system time at the next boot.
+ .
+ The package contains shell commands and systemd boot and shutdown services.
+ An initial correct system time is required, normally from network time.

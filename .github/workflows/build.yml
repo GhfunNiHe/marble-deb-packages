@@ -5,8 +5,8 @@ name: Build Marble Deb Packages
 # Source parameters: overridable per run via workflow_dispatch. Empty refs
 # fall back to the changelog version or <pkg>/COMMIT; keep them in sync.
 env:
-  SRC_FIRMWARE_REPO: ${{ inputs.firmware_src_repo || 'https://github.com/iLtanaka/firmware-xiaomi-marble' }}
-  SRC_FIRMWARE_REF: ${{ inputs.firmware_src_ref }}          # empty = v<changelog version>
+  SRC_FIRMWARE_REPO: ${{ inputs.firmware_src_repo || 'https://github.com/GhfunNiHe/firmware-xiaomi-marble' }}
+  SRC_FIRMWARE_REF: ${{ inputs.firmware_src_ref }}          # empty = firmware-xiaomi-marble/COMMIT
   SRC_LIBQMI_REPO: ${{ inputs.libqmi_src_repo || 'https://gitlab.freedesktop.org/mobile-broadband/libqmi' }}
   SRC_LIBQMI_REF: ${{ inputs.libqmi_src_ref }}              # empty = libqmi/COMMIT
   SRC_DEVSUPPORT_REPO: ${{ inputs.devsupport_src_repo || 'https://github.com/GhfunNiHe/marble-device-support' }}
@@ -30,6 +30,7 @@ on:
       - main
     paths:
       - 'marble-device-support/**'
+      - 'swclock-offset/**'
       - 'marble-fpc-sensor/**'
       - 'firmware-xiaomi-marble/**'
       - 'libfprint/**'
@@ -46,9 +47,9 @@ on:
       firmware_src_repo:
         description: 'firmware-xiaomi-marble 源码仓库地址 (repo URL)'
         type: string
-        default: 'https://github.com/iLtanaka/firmware-xiaomi-marble'
+        default: 'https://github.com/GhfunNiHe/firmware-xiaomi-marble'
       firmware_src_ref:
-        description: 'firmware-xiaomi-marble 的 tag/分支/提交（留空 = v<debian/changelog 版本>）'
+        description: 'firmware-xiaomi-marble 的 tag/分支/提交（留空 = firmware-xiaomi-marble/COMMIT）'
         type: string
         default: ''
       libqmi_src_repo:
@@ -242,25 +243,25 @@ jobs:
             esac
           }
 
-          FWVER=$(dpkg-parsechangelog -l firmware-xiaomi-marble/debian/changelog -SVersion | cut -d- -f1)
           LSVER=$(dpkg-parsechangelog -l libssc/debian/changelog -SVersion | cut -d- -f1)
           IIOVER=$(dpkg-parsechangelog -l iio-sensor-proxy-ssc/debian/changelog -SVersion | cut -d- -f1)
 
           {
-            echo "SRC_FIRMWARE_URL=$(src_url "$SRC_FIRMWARE_REPO" "${SRC_FIRMWARE_REF:-v$FWVER}")"
+            echo "SRC_FIRMWARE_URL=$(src_url "$SRC_FIRMWARE_REPO" "${SRC_FIRMWARE_REF:-$(cat firmware-xiaomi-marble/COMMIT)}")"
             echo "SRC_LIBQMI_URL=$(src_url "$SRC_LIBQMI_REPO" "${SRC_LIBQMI_REF:-$(cat libqmi/COMMIT)}")"
             echo "SRC_MODEMMANAGER_URL=$(src_url "$SRC_MODEMMANAGER_REPO" "${SRC_MODEMMANAGER_REF:-$(cat modemmanager/COMMIT)}")"
             echo "SRC_LIBSSC_URL=$(src_url "$SRC_LIBSSC_REPO" "${SRC_LIBSSC_REF:-v$LSVER}")"
             echo "SRC_IIO_URL=$(src_url "$SRC_IIO_REPO" "${SRC_IIO_REF:-$IIOVER}")"
             echo "SRC_HEXAGONRPC_URL=$(src_url "$SRC_HEXAGONRPC_REPO" "${SRC_HEXAGONRPC_REF:-v0.4.0}")"
             echo "SRC_LIBVA_URL=$(src_url "$SRC_LIBVA_REPO" "${SRC_LIBVA_REF:-main}")"
+            echo "SRC_SWCLOCK_URL=$(src_url "$(cat swclock-offset/URL)" "$(cat swclock-offset/COMMIT)")"
           } >> "$GITHUB_ENV"
 
           # A wrong parameter shows up as a 404 in the next step, so print what
           # each package is going to be fetched from.
           grep '^SRC_.*_URL=' "$GITHUB_ENV" | sort
 
-      # firmware: overlay debian/ onto the upstream tag snapshot.
+      # firmware: overlay debian/ onto the pinned firmware fork snapshot.
       - name: "Build: firmware-xiaomi-marble"
         run: |
           wget -c -q -O "$RUNNER_TEMP/build/firmware.tar.gz" "$SRC_FIRMWARE_URL"
@@ -285,6 +286,16 @@ jobs:
           dpkg -i "$RUNNER_TEMP/build"/libqmi-glib5_*.deb "$RUNNER_TEMP/build"/libqmi-glib-dev_*.deb \
                   "$RUNNER_TEMP/build"/gir1.2-qmi-1.0_*.deb "$RUNNER_TEMP/build"/libqmi-proxy_*.deb
           cp "$RUNNER_TEMP/build"/libqmi-*.deb "$RUNNER_TEMP/build"/gir1.2-qmi-*.deb "$GITHUB_WORKSPACE/out/" || true
+
+      - name: "Build: swclock-offset"
+        run: |
+          mkdir -p "$RUNNER_TEMP/build/swclock-offset"
+          wget -q -O "$RUNNER_TEMP/build/swclock-offset.tar.gz" "$SRC_SWCLOCK_URL"
+          tar -xf "$RUNNER_TEMP/build/swclock-offset.tar.gz" -C "$RUNNER_TEMP/build/swclock-offset" --strip-components=1
+          cp -a swclock-offset/debian "$RUNNER_TEMP/build/swclock-offset/debian"
+          cd "$RUNNER_TEMP/build/swclock-offset"
+          dpkg-buildpackage -b -us -uc
+          cp "$RUNNER_TEMP/build"/swclock-offset_*_all.deb "$GITHUB_WORKSPACE/out/"
 
       # marble-device-support: after libqmi, marble-imsctl needs libqmi 1.39.1.
       - name: "Build: marble-device-support"

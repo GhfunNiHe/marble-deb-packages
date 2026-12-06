@@ -1,3 +1,10 @@
+linux-xiaomi-marble (7.3.6+marble1~local5+pmdebug1) unstable; urgency=medium
+
+  * Treat short I2C writes as errors while loading the S5K3P9 sensor firmware,
+    so a partial transfer cannot silently corrupt the front camera setup.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Sun, 06 Dec 2026 23:10:00 +0800
+
 linux-xiaomi-marble (7.3.6+marble1) unstable; urgency=medium
 
   * Rebase the marble kernel package onto Linux 7.3.6 (branch marble-7.3),

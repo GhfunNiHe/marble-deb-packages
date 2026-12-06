@@ -1,0 +1,123 @@
+Description: Save calibrated RTC offsets atomically and validate them at boot
+ Keep one record containing the offset and its raw RTC sample. Reject damaged
+ records and counter rollback, and preserve the previous calibration until
+ network time is synchronised. A systemd timer also saves during normal use.
+Origin: vendor
+Forwarded: no
+Last-Update: 2026-12-07
+
+--- a/src/swclock-offset-boot.sh.in
++++ b/src/swclock-offset-boot.sh.in
+@@ -3,6 +3,8 @@
+ # SPDX-FileCopyrightText: 2021 Jakob Hauser <jahau@rocketmail.com>
+ #
+ # SPDX-License-Identifier: GPL-3.0-or-later
++
++set -eu
+ 
+ # This shell scripts reads the offset from the file and sets the 'swclock'.
+ #
+@@ -31,9 +33,34 @@
+ 
+ # calculate system time
+ hwclock_epoch=$(cat $rtc_sys_node)
+-offset_epoch=$(cat $offset_file)
++if ! read -r offset_epoch saved_hwclock extra < "$offset_file"; then
++	echo "Unable to read saved RTC offset, leaving system time unchanged"
++	exit 0
++fi
++# Accept the original single-value format until the next save upgrades it.
++saved_hwclock=${saved_hwclock:-0}
++offset_digits=${offset_epoch#-}
++case "$offset_digits" in
++	''|*[!0-9]*|0?*) echo "Invalid saved RTC offset, leaving system time unchanged"; exit 0 ;;
++esac
++case "$saved_hwclock" in
++	''|*[!0-9]*|0?*) echo "Invalid saved RTC counter, leaving system time unchanged"; exit 0 ;;
++esac
++if [ -n "$extra" ] || [ "${#offset_digits}" -gt 11 ] || [ "${#saved_hwclock}" -gt 10 ]; then
++	echo "Invalid saved RTC offset, leaving system time unchanged"
++	exit 0
++fi
++if [ "$hwclock_epoch" -lt "$saved_hwclock" ]; then
++	echo "RTC counter moved backwards; network time is needed to refresh its offset"
++	exit 0
++fi
+ swclock_epoch=$((hwclock_epoch + offset_epoch))
++if [ "$swclock_epoch" -lt "$(date -u +%s)" ]; then
++	echo "Saved RTC time is older than the current clock, leaving system time unchanged"
++	exit 0
++fi
+ 
+ # set system time, dump output
+ # NOTE: use short args here so that it works with 'busybox date'!
+ date -u -s @$swclock_epoch > /dev/null
++echo "Restored system time from RTC counter and saved offset: $swclock_epoch"
+--- a/src/swclock-offset-shutdown.sh.in
++++ b/src/swclock-offset-shutdown.sh.in
+@@ -3,6 +3,8 @@
+ # SPDX-FileCopyrightText: 2021 Jakob Hauser <jahau@rocketmail.com>
+ #
+ # SPDX-License-Identifier: GPL-3.0-or-later
++
++set -eu
+ 
+ # This shell scripts writes the offset between 'hwclock' and 'swclock'
+ # to a file.
+@@ -21,6 +23,16 @@
+ 	exit 0
+ fi
+ 
++# Do not replace a calibrated offset with an unsynchronised bootstrap date.
++# The timer retries after network time has become available.
++synced=$(timeout 3s timedatectl show -p NTPSynchronized --value 2>/dev/null || :)
++case "$synced" in
++	yes|true) ;;
++	*) echo "System clock is not synchronised; keeping the saved RTC offset"; exit 0 ;;
++esac
++
++umask 077
++
+ # check presence of offset directory
+ if [ ! -d $offset_directory ]; then
+ 	mkdir -p $offset_directory
+@@ -32,7 +44,13 @@
+ hwclock_epoch=$(cat $rtc_sys_node)
+ offset_epoch=$((swclock_epoch - hwclock_epoch))
+ 
+-# write offset file
+-echo $offset_epoch > $offset_directory/offset-storage
+-# make sure offset gets written to disk
+-sync
++# Save the counter sample with the offset so boot can detect a counter reset.
++# Rename only after the complete record is durable.
++temporary_file=$(mktemp "$offset_directory/.offset-storage.XXXXXX")
++trap 'rm -f "$temporary_file"' 0 HUP INT TERM
++printf '%s %s\n' "$offset_epoch" "$hwclock_epoch" > "$temporary_file"
++sync -f "$temporary_file"
++mv -f "$temporary_file" "$offset_directory/offset-storage"
++sync -f "$offset_directory"
++trap - 0 HUP INT TERM
++echo "Saved RTC time offset: $offset_epoch (RTC counter $hwclock_epoch)"
+--- a/systemd/swclock-offset-boot.service.in
++++ b/systemd/swclock-offset-boot.service.in
+@@ -5,7 +5,7 @@
+ 
+ [Service]
+ Type=oneshot
+-TimeoutSec=0
++TimeoutSec=15s
+ ExecStart=SWCLOCK_PATH/swclock-offset-boot
+ 
+ [Install]
+--- a/systemd/swclock-offset-shutdown.service.in
++++ b/systemd/swclock-offset-shutdown.service.in
+@@ -5,7 +5,7 @@
+ 
+ [Service]
+ Type=oneshot
+-TimeoutSec=0
++TimeoutSec=15s
+ ExecStart=SWCLOCK_PATH/swclock-offset-shutdown
+ 
+ [Install]

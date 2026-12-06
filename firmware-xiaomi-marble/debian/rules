@@ -32,16 +32,16 @@ override_dh_auto_clean:
 override_dh_strip_nondeterminism:
 
 override_dh_auto_install:
-	# The upstream Poco F5 ADSP disables SMART BATT for M16T cells and
-	# misreports capacity on third-party batteries; use the Redmi stock image.
 	install -Dm644 marble/a730_zap.mbn \
-		debian/firmware/adsp2.* marble/adspr.jsn marble/adspua.jsn \
+		marble/adsp2.* marble/adspr.jsn marble/adspua.jsn \
 		marble/battmgr.jsn marble/cdspr.jsn marble/aw88261_acf.bin \
 		-t $(DEST)$(MARBLE)
 	install -Dm644 marble/modem.* marble/modemr.jsn marble/ipa_fws.* \
 		-t $(DEST)$(MARBLE)
 	cp -a marble/modem_pr $(DEST)$(MARBLE)/
 	install -Dm644 marble/slpi2.* marble/slpir.jsn marble/slpius.jsn \
+		-t $(DEST)$(MARBLE)
+	install -Dm644 marble/cdsp.* \
 		-t $(DEST)$(MARBLE)
 
 	install -Dm644 generic/qcom/a730_sqe.fw generic/qcom/gmu_gen70000.bin \

@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodically save the RTC time offset
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=1min
+Unit=swclock-offset-shutdown.service
+
+[Install]
+WantedBy=timers.target

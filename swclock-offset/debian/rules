@@ -1,0 +1,31 @@
+#!/usr/bin/make -f
+
+%:
+	dh $@ --buildsystem=makefile
+
+override_dh_auto_build:
+	$(MAKE) prefix=/usr cachedir=/var/lib \
+		src/swclock-offset-boot.sh src/swclock-offset-shutdown.sh \
+		systemd/swclock-offset-boot.service systemd/swclock-offset-shutdown.service
+
+override_dh_auto_test:
+	sh -n src/swclock-offset-boot.sh
+	sh -n src/swclock-offset-shutdown.sh
+
+# Shell commands, unit files and plain documentation need no normalization.
+override_dh_strip_nondeterminism:
+
+override_dh_auto_install:
+	# Upstream's systemd target shares its name with a source directory.
+	$(MAKE) -B prefix=/usr cachedir=/var/lib \
+		DESTDIR=$(CURDIR)/debian/swclock-offset bin systemd
+	install -D -m 644 debian/swclock-offset-save.timer \
+		debian/swclock-offset/usr/lib/systemd/system/swclock-offset-save.timer
+	install -D -m 644 debian/swclock-offset-boot.conf \
+		debian/swclock-offset/usr/lib/systemd/system/swclock-offset-boot.service.d/60-rtc.conf
+
+# Enabling is safe during image assembly; restoring time must wait for boot.
+override_dh_installsystemd:
+	dh_installsystemd --no-start --no-stop-on-upgrade --no-restart-after-upgrade \
+		swclock-offset-boot.service swclock-offset-shutdown.service \
+		swclock-offset-save.timer

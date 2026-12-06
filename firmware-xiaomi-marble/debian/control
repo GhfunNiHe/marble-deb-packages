@@ -7,7 +7,7 @@ Build-Depends:
  alsa-utils,
  python3,
 Standards-Version: 4.6.2
-Homepage: https://github.com/iLtanaka/firmware-xiaomi-marble
+Homepage: https://github.com/GhfunNiHe/firmware-xiaomi-marble
 Vcs-Git: https://github.com/GhfunNiHe/marble-deb-package.git
 Rules-Requires-Root: no
 
@@ -20,7 +20,7 @@ Replaces: firmware-xiaomi-marble
 Provides: firmware-xiaomi-marble (= ${source:Version})
 Description: Firmware for Xiaomi POCO F5 / Redmi Note 12 Turbo (marble)
  Proprietary signed firmware blobs for the marble mainline Linux port:
- ADSP, SLPI, modem and IPA, Adreno 725 (zap / SQE / GMU), Iris VPU,
+ ADSP, CDSP, SLPI, modem and IPA, Adreno 725 (zap / SQE / GMU), Iris VPU,
  WCN6855 Wi-Fi (ath11k board files) and Bluetooth, audio topology and
  speaker amplifier tuning, and the hexagonrpcd sensor registry.
  .

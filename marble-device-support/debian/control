@@ -41,6 +41,8 @@ Description: Hardware support layer for Xiaomi Poco F5 (marble)
  Redmi Note 12 Turbo (marble, Qualcomm Snapdragon 7+ Gen 2 / SM7475):
  .
   * ALSA UCM2 audio profiles (AW88263S speakers, WCD9385 microphones)
+  * WirePlumber rule enabling automatic HiFi profile selection on the
+    marble sound card
   * on-demand portrait camera capture for V4L2 and PipeWire applications
   * udev rules (UFS scheduler, GPU devfreq floor, SSC sensor tagging)
   * systemd services: marble-touchboost, marble-compositor-boost,
