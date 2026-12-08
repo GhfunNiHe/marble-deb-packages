@@ -1,3 +1,12 @@
+callaudiod (0.1.99-1+marble4) unstable; urgency=medium
+
+  * Initialize exported D-Bus audio mode, speaker, and microphone properties
+    to unknown before PulseAudio discovery completes so telephony clients do
+    not treat the initial default value as muted and mute the microphone on
+    session startup.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Tue, 08 Dec 2026 01:27:00 +0800
+
 callaudiod (0.1.99-1+marble3) unstable; urgency=medium
 
   * Route immediate speaker requests using the active voice profile while

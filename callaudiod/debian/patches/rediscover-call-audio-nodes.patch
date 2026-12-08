@@ -274,7 +274,7 @@ Forwarded: no
          pa_context_disconnect(self->ctx);
          pa_context_unref(self->ctx);
          self->ctx = NULL;
-@@ -862,6 +915,7 @@
+@@ -862,10 +915,13 @@
  
  static void cad_pulse_init(CadPulse *self)
  {
@@ -282,7 +282,13 @@ Forwarded: no
      self->manager = G_OBJECT(cad_manager_get_default());
      self->audio_mode = CALL_AUDIO_MODE_UNKNOWN;
      self->speaker_state = CALL_AUDIO_SPEAKER_UNKNOWN;
-@@ -896,9 +950,10 @@
+     self->mic_state = CALL_AUDIO_MIC_UNKNOWN;
++    g_object_set(self->manager, "audio-mode", self->audio_mode,
++                 "speaker-state", self->speaker_state, "mic-state", self->mic_state, NULL);
+ }
+ 
+ CadPulse *cad_pulse_get_default(void)
+@@ -896,9 +952,10 @@
  
      if (operation) {
          if (operation->op) {
@@ -295,7 +301,7 @@ Forwarded: no
              operation->op->success = (gboolean)!!success;
              if (operation->op->callback)
                  operation->op->callback(operation->op);
-@@ -949,16 +1004,13 @@
+@@ -949,16 +1006,13 @@
      pa_operation *op = NULL;
      const char *target_verb = NULL;
  
@@ -319,7 +325,7 @@ Forwarded: no
  
      profile = info->active_profile2;
  
-@@ -996,10 +1048,11 @@
+@@ -996,10 +1050,11 @@
      if (op) {
          pa_operation_unref(op);
      } else {
@@ -335,7 +341,7 @@ Forwarded: no
  
  static void set_speaker_profile(pa_context *ctx, const pa_card_info *card, int eol, void *data)
  {
-@@ -1011,8 +1064,27 @@
+@@ -1011,8 +1066,27 @@
      if (eol > 0)
          return;
      if (eol < 0 || !card || card->index != operation->pulse->card_id ||
@@ -365,7 +371,7 @@ Forwarded: no
          goto done;
  
      for (guint i = 0; i < card->n_profiles; i++) {
-@@ -1036,6 +1108,20 @@
+@@ -1036,6 +1110,20 @@
          operation_complete_cb(ctx, 0, operation);
  }
  
@@ -386,7 +392,7 @@ Forwarded: no
  static void set_output_port(pa_context *ctx, const pa_sink_info *info, int eol, void *data)
  {
      CadPulseOperation *operation = data;
-@@ -1044,9 +1130,15 @@
+@@ -1044,9 +1132,15 @@
  
      if (eol > 0)
          return;
@@ -404,7 +410,7 @@ Forwarded: no
  
      if (operation->op->type == CAD_OPERATION_SELECT_MODE) {
          target_port = get_available_sink_port(info, operation->value == CALL_AUDIO_MODE_CALL
-@@ -1054,8 +1146,6 @@
+@@ -1054,8 +1148,6 @@
      } else {
          const pa_sink_port_info *best = NULL;
  
@@ -413,7 +419,7 @@ Forwarded: no
          for (guint i = 0; i < info->n_ports; i++) {
              const pa_sink_port_info *port = info->ports[i];
              if (port->available == PA_PORT_AVAILABLE_NO ||
-@@ -1089,186 +1179,145 @@
+@@ -1089,186 +1181,145 @@
          operation_complete_cb(ctx, 0, operation);
  }
  
