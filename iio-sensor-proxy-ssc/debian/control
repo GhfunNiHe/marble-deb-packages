@@ -21,6 +21,7 @@ Package: iio-sensor-proxy-ssc
 Architecture: arm64
 Depends:
  libssc (>= 0.4.4-6),
+ polkitd,
  ${shlibs:Depends},
  ${misc:Depends},
 Provides: iio-sensor-proxy

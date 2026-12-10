@@ -17,3 +17,5 @@ override_dh_auto_install:
 	dh_auto_install
 	install -Dm644 debian/iio-sensor-proxy.service.d/10-marble-sensors.conf \
 		debian/iio-sensor-proxy-ssc/usr/lib/systemd/system/iio-sensor-proxy.service.d/10-marble-sensors.conf
+	install -Dm644 debian/49-iio-sensor-proxy.rules \
+		debian/iio-sensor-proxy-ssc/usr/share/polkit-1/rules.d/49-iio-sensor-proxy.rules

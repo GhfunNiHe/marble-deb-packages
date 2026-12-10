@@ -1,3 +1,10 @@
+iio-sensor-proxy-ssc (3.9-5) UNRELEASED; urgency=medium
+
+  * Ship a Polkit rule allowing sudo and wheel group members to claim sensors.
+  * Depend on polkitd to evaluate sensor-claim authorization.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Fri, 11 Dec 2026 07:33:44 +0800
+
 iio-sensor-proxy-ssc (3.9-4) UNRELEASED; urgency=medium
 
   * Cancel pending SSC requests when the proxy stops, including during
