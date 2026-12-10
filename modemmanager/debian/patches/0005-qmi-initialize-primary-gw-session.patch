@@ -1,0 +1,139 @@
+Description: Initialize QMI primary GW session during SIM slot loading
+ If DSDS firmware reports active physical cards but no primary GW provisioning
+ session, select the first usable card in ModemManager's existing QMI load path.
+Origin: other
+Bug: https://github.com/GhfunNiHe/marble-deb-packages/issues/1
+Forwarded: no
+Last-Update: 2026-12-10
+
+--- a/src/mm-shared-qmi.c
++++ b/src/mm-shared-qmi.c
+@@ -3306,6 +3306,7 @@
+     GPtrArray                        *sim_slots;
+     guint                             active_slot_number;
+     guint                             active_logical_id;
++    gboolean                          primary_activation_attempted;
+ } LoadSimSlotsContext;
+
+ static void
+@@ -3452,6 +3453,33 @@
+     g_object_unref (task);
+ }
+
++static void load_sim_slots_get_card_status_ready (QmiClientUim *client,
++                                                   GAsyncResult *res,
++                                                   GTask        *task);
++
++static void
++load_sim_slots_activate_primary_ready (QmiClientUim *client,
++                                       GAsyncResult *res,
++                                       GTask        *task)
++{
++    g_autoptr(QmiMessageUimChangeProvisioningSessionOutput) output = NULL;
++    g_autoptr(GError) error = NULL;
++    LoadSimSlotsContext *ctx;
++
++    ctx = g_task_get_task_data (task);
++    output = qmi_client_uim_change_provisioning_session_finish (client, res, &error);
++    if (!output || !qmi_message_uim_change_provisioning_session_output_get_result (output, &error)) {
++        g_task_return_error (task, g_steal_pointer (&error));
++        g_object_unref (task);
++        return;
++    }
++
++    ctx->primary_activation_attempted = TRUE;
++    qmi_client_uim_get_card_status (client, NULL, 10, NULL,
++                                    (GAsyncReadyCallback) load_sim_slots_get_card_status_ready,
++                                    task);
++}
++
+ static void
+ load_sim_slots_get_card_status_ready (QmiClientUim *client,
+                                       GAsyncResult *res,
+@@ -3464,6 +3492,7 @@
+     GArray *cards = NULL;
+     guint primary_slot;
+     guint16 primary = 0xffff;
++    guint i;
+
+     ctx = g_task_get_task_data (task);
+     output = qmi_client_uim_get_card_status_finish (client, res, &error);
+@@ -3479,6 +3508,78 @@
+         g_object_unref (task);
+         return;
+     }
++    if (primary == 0xffff) {
++        g_autoptr(QmiMessageUimChangeProvisioningSessionInput) input = NULL;
++        QmiMessageUimGetCardStatusOutputCardStatusCardsElement *card = NULL;
++        QmiMessageUimGetCardStatusOutputCardStatusCardsElementApplicationsElementV2 *app = NULL;
++        guint selected_logical_slot = 0;
++
++        if (ctx->primary_activation_attempted) {
++            g_task_return_new_error (task, MM_CORE_ERROR, MM_CORE_ERROR_FAILED,
++                                     "QMI UIM did not select a primary GW provisioning session");
++            g_object_unref (task);
++            return;
++        }
++
++        /* Some DSDS firmware exposes both cards as active but starts without
++         * a primary GW provisioning session. Select the first usable card in
++         * the existing QMI initialization flow, so SIM loading can proceed. */
++        for (i = 0; i < physical_slots->len; i++) {
++            QmiPhysicalSlotStatusSlot *slot;
++            guint j;
++
++            slot = &g_array_index (physical_slots, QmiPhysicalSlotStatusSlot, i);
++            if (slot->physical_slot_status != QMI_UIM_SLOT_STATE_ACTIVE ||
++                !slot->logical_slot || slot->logical_slot > cards->len)
++                continue;
++
++            card = &g_array_index (cards, QmiMessageUimGetCardStatusOutputCardStatusCardsElement,
++                                   slot->logical_slot - 1);
++            if (card->card_state != QMI_UIM_CARD_STATE_PRESENT)
++                continue;
++
++            for (j = 0; j < card->applications->len; j++) {
++                QmiMessageUimGetCardStatusOutputCardStatusCardsElementApplicationsElementV2 *candidate;
++
++                candidate = &g_array_index (card->applications,
++                                            QmiMessageUimGetCardStatusOutputCardStatusCardsElementApplicationsElementV2, j);
++                if (candidate->state == QMI_UIM_CARD_APPLICATION_STATE_ILLEGAL)
++                    continue;
++                if (candidate->type == QMI_UIM_CARD_APPLICATION_TYPE_USIM) {
++                    app = candidate;
++                    break;
++                }
++                if (!app && candidate->type == QMI_UIM_CARD_APPLICATION_TYPE_SIM)
++                    app = candidate;
++            }
++            if (app) {
++                selected_logical_slot = slot->logical_slot;
++                break;
++            }
++        }
++
++        if (!app) {
++            g_task_return_new_error (task, MM_CORE_ERROR, MM_CORE_ERROR_NOT_FOUND,
++                                     "No usable SIM or USIM application found for primary GW provisioning");
++            g_object_unref (task);
++            return;
++        }
++
++        input = qmi_message_uim_change_provisioning_session_input_new ();
++        if (!qmi_message_uim_change_provisioning_session_input_set_session_change (
++                input, QMI_UIM_SESSION_TYPE_PRIMARY_GW_PROVISIONING, TRUE, &error) ||
++            !qmi_message_uim_change_provisioning_session_input_set_application_information (
++                input, selected_logical_slot, app->application_identifier_value, &error)) {
++            g_task_return_error (task, g_steal_pointer (&error));
++            g_object_unref (task);
++            return;
++        }
++        qmi_client_uim_change_provisioning_session (client, input, 10, NULL,
++                                                    (GAsyncReadyCallback) load_sim_slots_activate_primary_ready,
++                                                    task);
++        return;
++    }
++
+     if ((primary >> 8) >= cards->len) {
+         g_task_return_new_error (task, MM_CORE_ERROR, MM_CORE_ERROR_FAILED,
+                                  "Primary GW logical slot %u is not present in card status",

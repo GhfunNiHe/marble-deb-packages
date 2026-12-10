@@ -1,3 +1,12 @@
+marble-device-support (1.0.0-38) UNRELEASED; urgency=medium
+
+  * Let ModemManager initialize the QMI primary SIM session and remove the
+    obsolete qcom-modem-setup wait and recovery hooks.
+  * Require the marble ModemManager package and disable the obsolete hooks on
+    both fresh installs and upgrades.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Wed, 10 Dec 2026 09:00:00 +0800
+
 marble-device-support (1.0.0-37) UNRELEASED; urgency=medium
 
   * Install a WirePlumber rule that enables automatic profile and port

@@ -1,0 +1,251 @@
+Description: Remember the user-selected primary SIM slot on Qualcomm SoCs
+ Firmware may restore a different primary GW provisioning session after reboot.
+ Save successful user requests in ModemManager's state directory and restore
+ them before loading SIM objects. Missing or unusable cards fall back to the
+ normal initialization path without changing the saved preference.
+Origin: other
+Bug: https://github.com/GhfunNiHe/marble-deb-packages/issues/1
+Forwarded: no
+Last-Update: 2026-12-10
+
+--- a/src/plugins/qcom-soc/mm-broadband-modem-qmi-qcom-soc.c
++++ b/src/plugins/qcom-soc/mm-broadband-modem-qmi-qcom-soc.c
+@@ -20,6 +20,8 @@
+ #include <string.h>
+ #include <unistd.h>
+ #include <ctype.h>
++#include <errno.h>
++#include <glib/gstdio.h>
+
+ #include "ModemManager.h"
+ #include "mm-log.h"
+@@ -33,6 +35,81 @@
+                         G_IMPLEMENT_INTERFACE (MM_TYPE_IFACE_MODEM, iface_modem_init))
+
+ /*****************************************************************************/
++/* The firmware may reset the primary GW session on reboot. Keep the last
++ * explicit user choice in ModemManager's state directory, not the boot script. */
++
++#define PRIMARY_SIM_SLOT_STATE_FILE PKGSTATEDIR "/qcom-soc-sim-slots.ini"
++#define PRIMARY_SIM_SLOT_STATE_KEY "primary-sim-slot"
++
++static guint
++load_preferred_primary_sim_slot (MMIfaceModem *self)
++{
++    g_autoptr(GKeyFile) key_file = g_key_file_new ();
++    g_autoptr(GError) error = NULL;
++    gint sim_slot;
++
++    if (!g_key_file_load_from_file (key_file, PRIMARY_SIM_SLOT_STATE_FILE,
++                                    G_KEY_FILE_NONE, &error)) {
++        if (!g_error_matches (error, G_FILE_ERROR, G_FILE_ERROR_NOENT))
++            mm_obj_warn (self, "couldn't load primary SIM slot preference: %s", error->message);
++        return 0;
++    }
++
++    sim_slot = g_key_file_get_integer (key_file,
++                                       mm_base_modem_get_device (MM_BASE_MODEM (self)),
++                                       PRIMARY_SIM_SLOT_STATE_KEY, &error);
++    if (error) {
++        if (!g_error_matches (error, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_GROUP_NOT_FOUND) &&
++            !g_error_matches (error, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_KEY_NOT_FOUND))
++            mm_obj_warn (self, "couldn't read primary SIM slot preference: %s", error->message);
++        return 0;
++    }
++    if (sim_slot <= 0) {
++        mm_obj_warn (self, "ignoring invalid primary SIM slot preference %d", sim_slot);
++        return 0;
++    }
++    return (guint) sim_slot;
++}
++
++static gboolean
++save_preferred_primary_sim_slot (MMIfaceModem  *self,
++                                 guint          sim_slot,
++                                 GError       **error)
++{
++    g_autoptr(GKeyFile) key_file = g_key_file_new ();
++    g_autoptr(GError) load_error = NULL;
++    g_autoptr(GFile) file = NULL;
++    g_autofree gchar *contents = NULL;
++    gsize length;
++
++    if (!g_key_file_load_from_file (key_file, PRIMARY_SIM_SLOT_STATE_FILE,
++                                    G_KEY_FILE_NONE, &load_error) &&
++        !g_error_matches (load_error, G_FILE_ERROR, G_FILE_ERROR_NOENT)) {
++        if (load_error->domain != G_KEY_FILE_ERROR) {
++            g_propagate_error (error, g_steal_pointer (&load_error));
++            return FALSE;
++        }
++        mm_obj_warn (self, "replacing invalid primary SIM slot preferences: %s", load_error->message);
++        g_clear_pointer (&key_file, g_key_file_unref);
++        key_file = g_key_file_new ();
++    }
++    g_key_file_set_integer (key_file,
++                            mm_base_modem_get_device (MM_BASE_MODEM (self)),
++                            PRIMARY_SIM_SLOT_STATE_KEY, sim_slot);
++    contents = g_key_file_to_data (key_file, &length, error);
++    if (!contents)
++        return FALSE;
++    if (g_mkdir_with_parents (PKGSTATEDIR, 0700) < 0) {
++        g_set_error (error, G_FILE_ERROR, g_file_error_from_errno (errno),
++                     "Couldn't create primary SIM slot state directory: %s", g_strerror (errno));
++        return FALSE;
++    }
++    file = g_file_new_for_path (PRIMARY_SIM_SLOT_STATE_FILE);
++    return g_file_replace_contents (file, contents, length, NULL, FALSE,
++                                    G_FILE_CREATE_PRIVATE, NULL, NULL, error);
++}
++
++/*****************************************************************************/
+ /* Set primary SIM slot */
+
+ typedef struct {
+@@ -45,7 +122,25 @@
+                              GAsyncResult  *res,
+                              GError       **error)
+ {
+-    return g_task_propagate_boolean (G_TASK (res), error);
++    SetPrimarySimSlotContext *ctx;
++    g_autoptr(GError) inner_error = NULL;
++    g_autoptr(GError) save_error = NULL;
++    gboolean result;
++
++    result = g_task_propagate_boolean (G_TASK (res), &inner_error);
++    if (!result && !g_error_matches (inner_error, MM_CORE_ERROR, MM_CORE_ERROR_EXISTS)) {
++        g_propagate_error (error, g_steal_pointer (&inner_error));
++        return FALSE;
++    }
++
++    ctx = g_task_get_task_data (G_TASK (res));
++    /* A failed save must not hide a successful hardware switch or prevent
++     * the caller from reloading the modem's actual SIM state. */
++    if (!save_preferred_primary_sim_slot (self, ctx->physical_slot, &save_error))
++        mm_obj_warn (self, "couldn't remember primary SIM slot '%u': %s", ctx->physical_slot, save_error->message);
++    if (inner_error)
++        g_propagate_error (error, g_steal_pointer (&inner_error));
++    return result;
+ }
+
+ static void
+@@ -261,6 +356,100 @@
+ }
+
+ /*****************************************************************************/
++/* Restore the explicit user choice before building SIM objects. A removed or
++ * unusable card must not prevent normal SIM initialization from continuing. */
++
++typedef struct {
++    GPtrArray *sim_slots;
++    guint primary_sim_slot;
++    guint preferred_sim_slot;
++} LoadSimSlotsContext;
++
++static void
++load_sim_slots_context_free (LoadSimSlotsContext *ctx)
++{
++    g_clear_pointer (&ctx->sim_slots, g_ptr_array_unref);
++    g_free (ctx);
++}
++
++static gboolean
++load_sim_slots_finish (MMIfaceModem  *self,
++                       GAsyncResult  *res,
++                       GPtrArray    **sim_slots,
++                       guint         *primary_sim_slot,
++                       GError       **error)
++{
++    LoadSimSlotsContext *ctx;
++
++    if (!g_task_propagate_boolean (G_TASK (res), error))
++        return FALSE;
++    ctx = g_task_get_task_data (G_TASK (res));
++    if (sim_slots)
++        *sim_slots = g_steal_pointer (&ctx->sim_slots);
++    if (primary_sim_slot)
++        *primary_sim_slot = ctx->primary_sim_slot;
++    return TRUE;
++}
++
++static void
++shared_load_sim_slots_ready (MMIfaceModem *self,
++                             GAsyncResult *res,
++                             GTask        *task)
++{
++    LoadSimSlotsContext *ctx;
++    g_autoptr(GError) error = NULL;
++
++    ctx = g_task_get_task_data (task);
++    if (!mm_shared_qmi_load_sim_slots_finish (self, res, &ctx->sim_slots,
++                                             &ctx->primary_sim_slot, &error))
++        g_task_return_error (task, g_steal_pointer (&error));
++    else
++        g_task_return_boolean (task, TRUE);
++    g_object_unref (task);
++}
++
++static void
++restore_primary_sim_slot_ready (MMIfaceModem *self,
++                                GAsyncResult *res,
++                                GTask        *task)
++{
++    LoadSimSlotsContext *ctx;
++    g_autoptr(GError) error = NULL;
++
++    ctx = g_task_get_task_data (task);
++    /* Do not use set_primary_sim_slot_finish(): restoring a preference is
++     * not a new user choice and must not write it back to disk. */
++    if (!g_task_propagate_boolean (G_TASK (res), &error)) {
++        if (!g_error_matches (error, MM_CORE_ERROR, MM_CORE_ERROR_EXISTS))
++            mm_obj_warn (self, "couldn't restore primary SIM slot '%u', loading current SIM state: %s",
++                         ctx->preferred_sim_slot, error->message);
++    } else
++        mm_obj_info (self, "restored primary SIM slot '%u'", ctx->preferred_sim_slot);
++
++    mm_shared_qmi_load_sim_slots (self, (GAsyncReadyCallback) shared_load_sim_slots_ready, task);
++}
++
++static void
++load_sim_slots (MMIfaceModem        *self,
++                GAsyncReadyCallback  callback,
++                gpointer             user_data)
++{
++    LoadSimSlotsContext *ctx;
++    GTask *task;
++
++    task = g_task_new (self, NULL, callback, user_data);
++    ctx = g_new0 (LoadSimSlotsContext, 1);
++    g_task_set_task_data (task, ctx, (GDestroyNotify) load_sim_slots_context_free);
++
++    ctx->preferred_sim_slot = load_preferred_primary_sim_slot (self);
++    if (ctx->preferred_sim_slot)
++        set_primary_sim_slot (self, ctx->preferred_sim_slot,
++                              (GAsyncReadyCallback) restore_primary_sim_slot_ready, task);
++    else
++        mm_shared_qmi_load_sim_slots (self, (GAsyncReadyCallback) shared_load_sim_slots_ready, task);
++}
++
++/*****************************************************************************/
+
+ static const QmiSioPort sio_port_per_port_number[] = {
+     QMI_SIO_PORT_A2_MUX_RMNET0,
+@@ -404,6 +593,8 @@
+ static void
+ iface_modem_init (MMIfaceModemInterface *iface)
+ {
++    iface->load_sim_slots = load_sim_slots;
++    iface->load_sim_slots_finish = load_sim_slots_finish;
+     iface->set_primary_sim_slot = set_primary_sim_slot;
+     iface->set_primary_sim_slot_finish = set_primary_sim_slot_finish;
+ }
+--- a/src/plugins/meson.build
++++ b/src/plugins/meson.build
+@@ -881,7 +881,7 @@
+
+   plugins += {'plugin-qcom-soc': {
+     'plugin': true,
+-    'module': {'sources': sources, 'include_directories': plugins_incs, 'c_args': test_udev_rules_dir_c_args + ['-DMM_MODULE_NAME="qcom-soc"']},
++    'module': {'sources': sources, 'include_directories': plugins_incs, 'c_args': test_udev_rules_dir_c_args + ['-DMM_MODULE_NAME="qcom-soc"', '-DPKGSTATEDIR="@0@"'.format(mm_pkgsharedstatedir)]},
+   }}
+
+   plugins_udev_rules += files('qcom-soc/77-mm-qcom-soc.rules')

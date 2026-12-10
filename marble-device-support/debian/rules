@@ -11,7 +11,7 @@ override_dh_auto_build:
 	dh_auto_build -- WITH_IMS=1
 
 override_dh_auto_install:
-	$(MAKE) WITH_IMS=1 PREFIX=/usr DESTDIR=debian/marble-device-support install-debian
+	$(MAKE) WITH_IMS=1 PREFIX=/usr DESTDIR=debian/marble-device-support install
 
 # dh_fixperms normalises mode 0600; NetworkManager rejects readable keyfiles.
 override_dh_fixperms:

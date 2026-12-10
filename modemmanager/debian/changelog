@@ -1,3 +1,24 @@
+modemmanager (1.25.95+loc1-7) experimental; urgency=medium
+
+  * Remember successful primary SIM slot selections in the qcom-soc plugin
+    and restore the preference before loading SIM objects after reboot.
+  * Continue normal initialization if the saved card is unavailable or the
+    preference cannot be read, without overwriting the user selection.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Thu, 10 Dec 2026 10:00:00 +0800
+
+modemmanager (1.25.95+loc1-6) experimental; urgency=medium
+
+  * Resolve the primary QMI SIM from its GW provisioning session when
+    multiple slots are active, avoiding repeated SIM-change reprobes.
+  * Support qcom-soc SIM selection through the standard primary-slot API
+    and address PIN operations to the selected provisioning session.
+  * Initialize a primary GW provisioning session during QMI SIM loading when
+    DSDS firmware reports active cards without one.
+  * Add regression coverage for primary logical-to-physical slot mapping.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Wed, 09 Dec 2026 23:00:00 +0800
+
 modemmanager (1.25.95+loc1-4) experimental; urgency=medium
 
   * Update to upstream commit 9317cbc4, which fixes the crash on netlink

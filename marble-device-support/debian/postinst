@@ -10,4 +10,19 @@ if [ "$1" = configure ] && [ -n "${2:-}" ] && dpkg --compare-versions "$2" lt '1
     deb-systemd-helper purge "$unit" >/dev/null
 fi
 
+# ModemManager now initializes QMI SIM provisioning itself.  Remove the old
+# qcom-phone-utils boot hook and the support-layer recovery timer.
+if [ "$1" = configure ]; then
+    if [ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ]; then
+        deb-systemd-invoke stop qcom-modem-setup.service >/dev/null 2>&1 || true
+        deb-systemd-invoke stop marble-modem-recover.timer >/dev/null 2>&1 || true
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+    deb-systemd-helper disable qcom-modem-setup.service >/dev/null 2>&1 || true
+    deb-systemd-helper disable marble-modem-recover.timer >/dev/null 2>&1 || true
+    root=${DPKG_ROOT:-}
+    rm -f "$root/etc/systemd/system/ModemManager.service.wants/qcom-modem-setup.service"
+    rm -f "$root/etc/systemd/system/timers.target.wants/marble-modem-recover.timer"
+fi
+
 #DEBHELPER#

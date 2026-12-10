@@ -1,0 +1,644 @@
+Description: Follow primary GW provisioning when selecting QMI SIM slots
+ Multiple physical slots can be active on DSDS modems. Resolve the primary
+ SIM from the GW provisioning index instead of taking the last active slot.
+ On qcom-soc, select a mapped card through UIM Change Provisioning Session;
+ keep UIM Switch Slot for cards requiring physical/logical remapping.
+ PIN operations use the same primary GW session as SIM file reads.
+Origin: other
+Bug: https://github.com/GhfunNiHe/marble-deb-packages/issues/1
+Forwarded: no
+Last-Update: 2026-12-10
+
+--- a/src/mm-modem-helpers-qmi.c
++++ b/src/mm-modem-helpers-qmi.c
+@@ -2909,6 +2909,35 @@
+ }
+
+ /*****************************************************************************/
++
++/* Resolve the primary GW subscription to its physical slot. Card Status uses
++ * zero-based logical indices; Slot Status exposes one-based logical IDs. */
++guint
++mm_qmi_uim_get_primary_sim_slot (guint16   primary_gw_index,
++                                 GArray   *physical_slots,
++                                 GError  **error)
++{
++    guint logical_slot;
++    guint i;
++
++    logical_slot = primary_gw_index >> 8;
++    if (logical_slot == 0xff || (primary_gw_index & 0xff) == 0xff) {
++        g_set_error (error, MM_CORE_ERROR, MM_CORE_ERROR_RETRY,
++                     "Primary GW provisioning session is not selected");
++        return 0;
++    }
++    for (i = 0; i < physical_slots->len; i++) {
++        QmiPhysicalSlotStatusSlot *slot;
++
++        slot = &g_array_index (physical_slots, QmiPhysicalSlotStatusSlot, i);
++        if (slot->physical_slot_status == QMI_UIM_SLOT_STATE_ACTIVE &&
++            slot->logical_slot == logical_slot + 1)
++            return i + 1;
++    }
++    g_set_error (error, MM_CORE_ERROR, MM_CORE_ERROR_FAILED,
++                 "Primary GW logical slot %u has no active physical slot", logical_slot + 1);
++    return 0;
++}
+
+ gboolean
+ mm_qmi_uim_get_card_status_output_parse (gpointer                           log_object,
+--- a/src/mm-modem-helpers-qmi.h
++++ b/src/mm-modem-helpers-qmi.h
+@@ -233,6 +233,10 @@
+ /*****************************************************************************/
+ /* Common UIM Get Card Status parsing */
+
++guint mm_qmi_uim_get_primary_sim_slot (guint16   primary_gw_index,
++                                      GArray   *physical_slots,
++                                      GError  **error);
++
+ gboolean mm_qmi_uim_get_card_status_output_parse (gpointer                           log_object,
+                                                   QmiMessageUimGetCardStatusOutput  *output,
+                                                   MMModemLock                       *o_lock,
+--- a/src/mm-shared-qmi.c
++++ b/src/mm-shared-qmi.c
+@@ -3301,15 +3301,17 @@
+ /* Load SIM slots (modem interface) */
+
+ typedef struct {
+-    QmiClientUim *client_uim;
+-    GPtrArray    *sim_slots;
+-    guint         active_slot_number;
+-    guint         active_logical_id;
++    QmiClientUim                     *client_uim;
++    QmiMessageUimGetSlotStatusOutput *slot_status;
++    GPtrArray                        *sim_slots;
++    guint                             active_slot_number;
++    guint                             active_logical_id;
+ } LoadSimSlotsContext;
+
+ static void
+ load_sim_slots_context_free (LoadSimSlotsContext *ctx)
+ {
++    g_clear_pointer (&ctx->slot_status, qmi_message_uim_get_slot_status_output_unref);
+     g_clear_pointer (&ctx->sim_slots, g_ptr_array_unref);
+     g_clear_object (&ctx->client_uim);
+     g_slice_free (LoadSimSlotsContext, ctx);
+@@ -3344,15 +3346,11 @@
+ }
+
+ static void
+-uim_get_slot_status_ready (QmiClientUim *client,
+-                           GAsyncResult *res,
+-                           GTask        *task)
+-{
+-    g_autoptr(QmiMessageUimGetSlotStatusOutput) output = NULL;
++load_sim_slots_build (GTask *task)
++{
+     LoadSimSlotsContext *ctx;
+     MMIfaceModem        *self;
+     Private             *priv;
+-    g_autoptr(GError)    error = NULL;
+     GArray              *physical_slots = NULL;
+     GArray              *ext_information = NULL;
+     GArray              *slot_eids = NULL;
+@@ -3361,21 +3359,7 @@
+     self = g_task_get_source_object (task);
+     ctx  = g_task_get_task_data (task);
+     priv = get_private (MM_SHARED_QMI (self));
+-
+-    output = qmi_client_uim_get_slot_status_finish (client, res, &error);
+-    if (!output ||
+-        !qmi_message_uim_get_slot_status_output_get_result (output, &error) ||
+-        !qmi_message_uim_get_slot_status_output_get_physical_slot_status (output, &physical_slots, &error)) {
+-        if (g_error_matches (error, QMI_PROTOCOL_ERROR, QMI_PROTOCOL_ERROR_DEVICE_UNSUPPORTED) ||
+-            g_error_matches (error, QMI_PROTOCOL_ERROR, QMI_PROTOCOL_ERROR_INVALID_QMI_COMMAND) ||
+-            g_error_matches (error, QMI_PROTOCOL_ERROR, QMI_PROTOCOL_ERROR_NOT_SUPPORTED))
+-            g_task_return_new_error (task, MM_CORE_ERROR, MM_CORE_ERROR_UNSUPPORTED,
+-                                     "QMI SIM slot switch operation not supported");
+-        else
+-            g_task_return_error (task, g_steal_pointer (&error));
+-        g_object_unref (task);
+-        return;
+-    }
++    qmi_message_uim_get_slot_status_output_get_physical_slot_status (ctx->slot_status, &physical_slots, NULL);
+
+     /* Store the slot status before loading all sim slots.
+      * We will use this to check if a hotswap requires a reprobe. */
+@@ -3385,8 +3369,8 @@
+
+     /* It's fine if we don't have EID information, but it should be well-formed if present. If it's malformed,
+      * there is probably a modem firmware bug. */
+-    if (qmi_message_uim_get_slot_status_output_get_physical_slot_information (output, &ext_information, NULL) &&
+-        qmi_message_uim_get_slot_status_output_get_slot_eid (output, &slot_eids, NULL) &&
++    if (qmi_message_uim_get_slot_status_output_get_physical_slot_information (ctx->slot_status, &ext_information, NULL) &&
++        qmi_message_uim_get_slot_status_output_get_slot_eid (ctx->slot_status, &slot_eids, NULL) &&
+         (ext_information->len != physical_slots->len || slot_eids->len != physical_slots->len)) {
+         g_task_return_new_error (task,
+                                  MM_CORE_ERROR,
+@@ -3410,11 +3394,9 @@
+
+         /* Store active slot info */
+         slot_status = &g_array_index (physical_slots, QmiPhysicalSlotStatusSlot, i);
+-        if (slot_status->physical_slot_status == QMI_UIM_SLOT_STATE_ACTIVE) {
+-            sim_active = TRUE;
+-            ctx->active_logical_id = slot_status->logical_slot;
++        sim_active = (slot_status->physical_slot_status == QMI_UIM_SLOT_STATE_ACTIVE);
++        if (sim_active && slot_status->logical_slot == ctx->active_logical_id)
+             ctx->active_slot_number = i + 1;
+-        }
+
+         if (!slot_status->iccid->len) {
+             mm_obj_dbg (self, "not creating SIM object: no SIM in slot %u", i + 1);
+@@ -3468,6 +3450,104 @@
+
+     g_task_return_boolean (task, TRUE);
+     g_object_unref (task);
++}
++
++static void
++load_sim_slots_get_card_status_ready (QmiClientUim *client,
++                                      GAsyncResult *res,
++                                      GTask        *task)
++{
++    g_autoptr(QmiMessageUimGetCardStatusOutput) output = NULL;
++    g_autoptr(GError) error = NULL;
++    LoadSimSlotsContext *ctx;
++    GArray *physical_slots = NULL;
++    GArray *cards = NULL;
++    guint primary_slot;
++    guint16 primary = 0xffff;
++
++    ctx = g_task_get_task_data (task);
++    output = qmi_client_uim_get_card_status_finish (client, res, &error);
++    if (!output || !qmi_message_uim_get_card_status_output_get_result (output, &error)) {
++        g_task_return_error (task, g_steal_pointer (&error));
++        g_object_unref (task);
++        return;
++    }
++
++    qmi_message_uim_get_slot_status_output_get_physical_slot_status (ctx->slot_status, &physical_slots, NULL);
++    if (!qmi_message_uim_get_card_status_output_get_card_status (output, &primary, NULL, NULL, NULL, &cards, &error)) {
++        g_task_return_error (task, g_steal_pointer (&error));
++        g_object_unref (task);
++        return;
++    }
++    if ((primary >> 8) >= cards->len) {
++        g_task_return_new_error (task, MM_CORE_ERROR, MM_CORE_ERROR_FAILED,
++                                 "Primary GW logical slot %u is not present in card status",
++                                 (primary >> 8) + 1);
++        g_object_unref (task);
++        return;
++    }
++    primary_slot = mm_qmi_uim_get_primary_sim_slot (primary, physical_slots, &error);
++    if (!primary_slot) {
++        g_task_return_error (task, g_steal_pointer (&error));
++        g_object_unref (task);
++        return;
++    }
++    ctx->active_logical_id = g_array_index (physical_slots, QmiPhysicalSlotStatusSlot, primary_slot - 1).logical_slot;
++    load_sim_slots_build (task);
++}
++
++static void
++uim_get_slot_status_ready (QmiClientUim *client,
++                           GAsyncResult *res,
++                           GTask        *task)
++{
++    LoadSimSlotsContext *ctx;
++    g_autoptr(GError) error = NULL;
++    GArray *physical_slots = NULL;
++    guint i;
++    guint n_active = 0;
++
++    ctx = g_task_get_task_data (task);
++    ctx->slot_status = qmi_client_uim_get_slot_status_finish (client, res, &error);
++    if (!ctx->slot_status ||
++        !qmi_message_uim_get_slot_status_output_get_result (ctx->slot_status, &error) ||
++        !qmi_message_uim_get_slot_status_output_get_physical_slot_status (ctx->slot_status, &physical_slots, &error)) {
++        if (g_error_matches (error, QMI_PROTOCOL_ERROR, QMI_PROTOCOL_ERROR_DEVICE_UNSUPPORTED) ||
++            g_error_matches (error, QMI_PROTOCOL_ERROR, QMI_PROTOCOL_ERROR_INVALID_QMI_COMMAND) ||
++            g_error_matches (error, QMI_PROTOCOL_ERROR, QMI_PROTOCOL_ERROR_NOT_SUPPORTED))
++            g_task_return_new_error (task, MM_CORE_ERROR, MM_CORE_ERROR_UNSUPPORTED,
++                                     "QMI SIM slot switch operation not supported");
++        else
++            g_task_return_error (task, g_steal_pointer (&error));
++        g_object_unref (task);
++        return;
++    }
++
++    for (i = 0; i < physical_slots->len; i++) {
++        QmiPhysicalSlotStatusSlot *slot;
++
++        slot = &g_array_index (physical_slots, QmiPhysicalSlotStatusSlot, i);
++        if (slot->physical_slot_status == QMI_UIM_SLOT_STATE_ACTIVE) {
++            n_active++;
++            ctx->active_logical_id = slot->logical_slot;
++        }
++    }
++    if (!n_active || !ctx->active_logical_id) {
++        g_task_return_new_error (task, MM_CORE_ERROR, MM_CORE_ERROR_FAILED,
++                                 "No active logical SIM slot reported");
++        g_object_unref (task);
++        return;
++    }
++    if (n_active == 1) {
++        load_sim_slots_build (task);
++        return;
++    }
++
++    /* DSDS firmware may map several physical slots at once. SIM reads use
++     * primary GW provisioning, so select the same subscription here. */
++    qmi_client_uim_get_card_status (client, NULL, 10, NULL,
++                                    (GAsyncReadyCallback) load_sim_slots_get_card_status_ready,
++                                    task);
+ }
+
+ void
+@@ -3801,6 +3881,9 @@
+     guint j;
+
+     if (slot_a->physical_slot_status != slot_b->physical_slot_status)
++        return FALSE;
++    if (slot_a->physical_slot_status == QMI_UIM_SLOT_STATE_ACTIVE &&
++        slot_a->logical_slot != slot_b->logical_slot)
+         return FALSE;
+     if (slot_a->physical_card_status != slot_b->physical_card_status)
+         return FALSE;
+--- a/src/mm-sim-qmi.c
++++ b/src/mm-sim-qmi.c
+@@ -1187,7 +1187,7 @@
+     aid = g_array_new (FALSE, FALSE, sizeof (guint8)); /* empty AID */
+     qmi_message_uim_verify_pin_input_set_session (
+         input,
+-        QMI_UIM_SESSION_TYPE_CARD_SLOT_1,
++        QMI_UIM_SESSION_TYPE_PRIMARY_GW_PROVISIONING,
+         aid,
+         NULL);
+     g_array_unref (aid);
+@@ -1349,7 +1349,7 @@
+     aid = g_array_new (FALSE, FALSE, sizeof (guint8)); /* empty AID */
+     qmi_message_uim_unblock_pin_input_set_session (
+         input,
+-        QMI_UIM_SESSION_TYPE_CARD_SLOT_1,
++        QMI_UIM_SESSION_TYPE_PRIMARY_GW_PROVISIONING,
+         aid,
+         NULL);
+     g_array_unref (aid);
+@@ -1519,7 +1519,7 @@
+     aid = g_array_new (FALSE, FALSE, sizeof (guint8)); /* empty AID */
+     qmi_message_uim_change_pin_input_set_session (
+         input,
+-        QMI_UIM_SESSION_TYPE_CARD_SLOT_1,
++        QMI_UIM_SESSION_TYPE_PRIMARY_GW_PROVISIONING,
+         aid,
+         NULL);
+     g_array_unref (aid);
+@@ -1688,7 +1688,7 @@
+     aid = g_array_new (FALSE, FALSE, sizeof (guint8)); /* empty AID */
+     qmi_message_uim_set_pin_protection_input_set_session (
+         input,
+-        QMI_UIM_SESSION_TYPE_CARD_SLOT_1,
++        QMI_UIM_SESSION_TYPE_PRIMARY_GW_PROVISIONING,
+         aid,
+         NULL);
+     g_array_unref (aid);
+--- a/src/tests/test-modem-helpers-qmi.c
++++ b/src/tests/test-modem-helpers-qmi.c
+@@ -2165,6 +2165,69 @@
+
+ /*****************************************************************************/
+
++/* The primary GW indices below are the zero-based card/application pairs
++ * reported by UIM Get Card Status. Physical slots may both be active. */
++static void
++test_primary_sim_slot (void)
++{
++    static const struct {
++        const gchar     *name;
++        guint16          primary;
++        guint            n_slots;
++        guint8           logical_ids[2];
++        QmiUimSlotState  states[2];
++        guint            expected;
++        gint             error;
++    } cases[] = {
++        { "dual-active-primary-1", 0x0001, 2, { 1, 2 },
++          { QMI_UIM_SLOT_STATE_ACTIVE, QMI_UIM_SLOT_STATE_ACTIVE }, 1, 0 },
++        { "dual-active-primary-2", 0x0100, 2, { 1, 2 },
++          { QMI_UIM_SLOT_STATE_ACTIVE, QMI_UIM_SLOT_STATE_ACTIVE }, 2, 0 },
++        { "reversed-primary-1", 0x0000, 2, { 2, 1 },
++          { QMI_UIM_SLOT_STATE_ACTIVE, QMI_UIM_SLOT_STATE_ACTIVE }, 2, 0 },
++        { "reversed-primary-2", 0x0101, 2, { 2, 1 },
++          { QMI_UIM_SLOT_STATE_ACTIVE, QMI_UIM_SLOT_STATE_ACTIVE }, 1, 0 },
++        { "single-active", 0x0000, 2, { 0, 1 },
++          { QMI_UIM_SLOT_STATE_INACTIVE, QMI_UIM_SLOT_STATE_ACTIVE }, 2, 0 },
++        { "missing-session", 0xffff, 2, { 1, 2 },
++          { QMI_UIM_SLOT_STATE_ACTIVE, QMI_UIM_SLOT_STATE_ACTIVE }, 0, MM_CORE_ERROR_RETRY },
++        { "missing-card-index", 0xff00, 2, { 1, 2 },
++          { QMI_UIM_SLOT_STATE_ACTIVE, QMI_UIM_SLOT_STATE_ACTIVE }, 0, MM_CORE_ERROR_RETRY },
++        { "missing-application-index", 0x00ff, 2, { 1, 2 },
++          { QMI_UIM_SLOT_STATE_ACTIVE, QMI_UIM_SLOT_STATE_ACTIVE }, 0, MM_CORE_ERROR_RETRY },
++        { "unmapped-index", 0x0200, 2, { 1, 2 },
++          { QMI_UIM_SLOT_STATE_ACTIVE, QMI_UIM_SLOT_STATE_ACTIVE }, 0, MM_CORE_ERROR_FAILED },
++        { "inactive-primary", 0x0000, 2, { 1, 2 },
++          { QMI_UIM_SLOT_STATE_INACTIVE, QMI_UIM_SLOT_STATE_ACTIVE }, 0, MM_CORE_ERROR_FAILED },
++        { "no-slots", 0x0000, 0, { 0, 0 },
++          { QMI_UIM_SLOT_STATE_INACTIVE, QMI_UIM_SLOT_STATE_INACTIVE }, 0, MM_CORE_ERROR_FAILED },
++    };
++    guint i;
++
++    for (i = 0; i < G_N_ELEMENTS (cases); i++) {
++        g_autoptr(GArray) slots = NULL;
++        g_autoptr(GError) error = NULL;
++        guint result;
++        guint j;
++
++        g_test_message ("%s", cases[i].name);
++        slots = g_array_new (FALSE, FALSE, sizeof (QmiPhysicalSlotStatusSlot));
++        for (j = 0; j < cases[i].n_slots; j++) {
++            QmiPhysicalSlotStatusSlot slot = { 0 };
++
++            slot.physical_slot_status = cases[i].states[j];
++            slot.logical_slot = cases[i].logical_ids[j];
++            g_array_append_val (slots, slot);
++        }
++        result = mm_qmi_uim_get_primary_sim_slot (cases[i].primary, slots, &error);
++        g_assert_cmpuint (result, ==, cases[i].expected);
++        if (cases[i].expected)
++            g_assert_no_error (error);
++        else
++            g_assert_error (error, MM_CORE_ERROR, cases[i].error);
++    }
++}
++
+ int main (int argc, char **argv)
+ {
+     setlocale (LC_ALL, "");
+@@ -2248,5 +2311,7 @@
+     g_test_add_func ("/MM/qmi/mm-bands-to-qmi/eutran/telit/fn990-b106", test_mm_bands_to_qmi_eutran_telit_fn990_b106);
+     g_test_add_func ("/MM/qmi/mm-bands-to-qmi/cdma/generic",            test_mm_bands_to_qmi_cdma_generic);
+
++    g_test_add_func ("/MM/qmi/primary-sim-slot", test_primary_sim_slot);
++
+     return g_test_run ();
+ }
+--- a/src/plugins/qcom-soc/mm-broadband-modem-qmi-qcom-soc.c
++++ b/src/plugins/qcom-soc/mm-broadband-modem-qmi-qcom-soc.c
+@@ -25,8 +25,240 @@
+ #include "mm-log.h"
+ #include "mm-iface-modem.h"
+ #include "mm-broadband-modem-qmi-qcom-soc.h"
+-
+-G_DEFINE_TYPE (MMBroadbandModemQmiQcomSoc, mm_broadband_modem_qmi_qcom_soc, MM_TYPE_BROADBAND_MODEM_QMI)
++#include "mm-shared-qmi.h"
++
++static void iface_modem_init (MMIfaceModemInterface *iface);
++
++G_DEFINE_TYPE_EXTENDED (MMBroadbandModemQmiQcomSoc, mm_broadband_modem_qmi_qcom_soc, MM_TYPE_BROADBAND_MODEM_QMI, 0,
++                        G_IMPLEMENT_INTERFACE (MM_TYPE_IFACE_MODEM, iface_modem_init))
++
++/*****************************************************************************/
++/* Set primary SIM slot */
++
++typedef struct {
++    guint physical_slot;
++    guint logical_slot;
++} SetPrimarySimSlotContext;
++
++static gboolean
++set_primary_sim_slot_finish (MMIfaceModem  *self,
++                             GAsyncResult  *res,
++                             GError       **error)
++{
++    return g_task_propagate_boolean (G_TASK (res), error);
++}
++
++static void
++change_provisioning_session_ready (QmiClientUim *client,
++                                   GAsyncResult *res,
++                                   GTask        *task)
++{
++    g_autoptr(QmiMessageUimChangeProvisioningSessionOutput) output = NULL;
++    g_autoptr(GError) error = NULL;
++
++    output = qmi_client_uim_change_provisioning_session_finish (client, res, &error);
++    if (!output || !qmi_message_uim_change_provisioning_session_output_get_result (output, &error))
++        g_task_return_error (task, g_steal_pointer (&error));
++    else
++        g_task_return_boolean (task, TRUE);
++    g_object_unref (task);
++}
++
++static void
++switch_get_card_status_ready (QmiClientUim *client,
++                              GAsyncResult *res,
++                              GTask        *task)
++{
++    g_autoptr(QmiMessageUimGetCardStatusOutput) output = NULL;
++    g_autoptr(QmiMessageUimChangeProvisioningSessionInput) input = NULL;
++    g_autoptr(GError) error = NULL;
++    SetPrimarySimSlotContext *ctx;
++    QmiMessageUimGetCardStatusOutputCardStatusCardsElement *card;
++    QmiMessageUimGetCardStatusOutputCardStatusCardsElementApplicationsElementV2 *app = NULL;
++    GArray *cards = NULL;
++    guint16 primary_gw_index = 0xFFFF;
++    guint i;
++
++    ctx = g_task_get_task_data (task);
++    output = qmi_client_uim_get_card_status_finish (client, res, &error);
++    if (!output ||
++        !qmi_message_uim_get_card_status_output_get_result (output, &error) ||
++        !qmi_message_uim_get_card_status_output_get_card_status (output,
++                                                               &primary_gw_index,
++                                                               NULL, NULL, NULL,
++                                                               &cards, &error)) {
++        g_task_return_error (task, g_steal_pointer (&error));
++        g_object_unref (task);
++        return;
++    }
++
++    /* Card Status is indexed by logical slot, unlike Get Slot Status. */
++    if (!ctx->logical_slot || ctx->logical_slot > cards->len) {
++        g_task_return_new_error (task, MM_CORE_ERROR, MM_CORE_ERROR_FAILED,
++                                 "No card status for logical SIM slot %u", ctx->logical_slot);
++        g_object_unref (task);
++        return;
++    }
++
++    card = &g_array_index (cards, QmiMessageUimGetCardStatusOutputCardStatusCardsElement,
++                          ctx->logical_slot - 1);
++    if (card->card_state != QMI_UIM_CARD_STATE_PRESENT) {
++        g_task_return_new_error (task, MM_CORE_ERROR, MM_CORE_ERROR_FAILED,
++                                 "SIM in slot %u is not available: %s", ctx->physical_slot,
++                                 qmi_uim_card_state_get_string (card->card_state));
++        g_object_unref (task);
++        return;
++    }
++
++    if (primary_gw_index != 0xFFFF &&
++        (primary_gw_index >> 8) == ctx->logical_slot - 1 &&
++        (primary_gw_index & 0xFF) < card->applications->len) {
++        app = &g_array_index (card->applications,
++                              QmiMessageUimGetCardStatusOutputCardStatusCardsElementApplicationsElementV2,
++                              primary_gw_index & 0xFF);
++        if (app->type == QMI_UIM_CARD_APPLICATION_TYPE_USIM ||
++            app->type == QMI_UIM_CARD_APPLICATION_TYPE_SIM) {
++            g_task_return_new_error (task, MM_CORE_ERROR, MM_CORE_ERROR_EXISTS,
++                                     "SIM slot %u is already primary", ctx->physical_slot);
++            g_object_unref (task);
++            return;
++        }
++        app = NULL;
++    }
++
++    /* Prefer USIM to SIM when both applications are offered by the card. */
++    for (i = 0; i < card->applications->len; i++) {
++        QmiMessageUimGetCardStatusOutputCardStatusCardsElementApplicationsElementV2 *candidate;
++
++        candidate = &g_array_index (card->applications,
++                                    QmiMessageUimGetCardStatusOutputCardStatusCardsElementApplicationsElementV2, i);
++        if (candidate->state == QMI_UIM_CARD_APPLICATION_STATE_ILLEGAL)
++            continue;
++        if (candidate->type == QMI_UIM_CARD_APPLICATION_TYPE_USIM) {
++            app = candidate;
++            break;
++        }
++        if (!app && candidate->type == QMI_UIM_CARD_APPLICATION_TYPE_SIM)
++            app = candidate;
++    }
++    if (!app) {
++        g_task_return_new_error (task, MM_CORE_ERROR, MM_CORE_ERROR_UNSUPPORTED,
++                                 "SIM slot %u has no usable SIM or USIM application", ctx->physical_slot);
++        g_object_unref (task);
++        return;
++    }
++
++    /* Both cards already have logical slots on DSDS firmware. Select the
++     * primary GW application without changing that mapping or powering off
++     * either card. Do not deactivate the existing session before activation. */
++    input = qmi_message_uim_change_provisioning_session_input_new ();
++    if (!qmi_message_uim_change_provisioning_session_input_set_session_change (
++            input, QMI_UIM_SESSION_TYPE_PRIMARY_GW_PROVISIONING, TRUE, &error) ||
++        !qmi_message_uim_change_provisioning_session_input_set_application_information (
++            input, ctx->logical_slot, app->application_identifier_value, &error)) {
++        g_task_return_error (task, g_steal_pointer (&error));
++        g_object_unref (task);
++        return;
++    }
++    qmi_client_uim_change_provisioning_session (client, input, 10, NULL,
++                                                (GAsyncReadyCallback) change_provisioning_session_ready,
++                                                task);
++}
++
++static void
++shared_set_primary_sim_slot_ready (MMIfaceModem *self,
++                                   GAsyncResult *res,
++                                   GTask        *task)
++{
++    g_autoptr(GError) error = NULL;
++
++    if (!mm_shared_qmi_set_primary_sim_slot_finish (self, res, &error))
++        g_task_return_error (task, g_steal_pointer (&error));
++    else
++        g_task_return_boolean (task, TRUE);
++    g_object_unref (task);
++}
++
++static void
++switch_get_slot_status_ready (QmiClientUim *client,
++                              GAsyncResult *res,
++                              GTask        *task)
++{
++    g_autoptr(QmiMessageUimGetSlotStatusOutput) output = NULL;
++    g_autoptr(GError) error = NULL;
++    SetPrimarySimSlotContext *ctx;
++    QmiPhysicalSlotStatusSlot *slot;
++    GArray *physical_slots = NULL;
++    guint n_active = 0;
++    guint i;
++
++    ctx = g_task_get_task_data (task);
++    output = qmi_client_uim_get_slot_status_finish (client, res, &error);
++    if (!output ||
++        !qmi_message_uim_get_slot_status_output_get_result (output, &error) ||
++        !qmi_message_uim_get_slot_status_output_get_physical_slot_status (output, &physical_slots, &error)) {
++        g_task_return_error (task, g_steal_pointer (&error));
++        g_object_unref (task);
++        return;
++    }
++
++    if (!ctx->physical_slot || ctx->physical_slot > physical_slots->len) {
++        g_task_return_new_error (task, MM_CORE_ERROR, MM_CORE_ERROR_INVALID_ARGS,
++                                 "SIM slot %u is unavailable", ctx->physical_slot);
++        g_object_unref (task);
++        return;
++    }
++    slot = &g_array_index (physical_slots, QmiPhysicalSlotStatusSlot, ctx->physical_slot - 1);
++    if (slot->physical_card_status != QMI_UIM_PHYSICAL_CARD_STATE_PRESENT) {
++        g_task_return_new_error (task, MM_CORE_ERROR, MM_CORE_ERROR_NOT_FOUND,
++                                 "No SIM present in slot %u", ctx->physical_slot);
++        g_object_unref (task);
++        return;
++    }
++
++    for (i = 0; i < physical_slots->len; i++) {
++        QmiPhysicalSlotStatusSlot *current;
++
++        current = &g_array_index (physical_slots, QmiPhysicalSlotStatusSlot, i);
++        if (current->physical_slot_status == QMI_UIM_SLOT_STATE_ACTIVE)
++            n_active++;
++    }
++
++    /* Retain physical/logical remapping for single-standby modems and for
++     * cards that do not yet have a logical slot assigned. */
++    if (n_active <= 1 || slot->physical_slot_status != QMI_UIM_SLOT_STATE_ACTIVE) {
++        mm_shared_qmi_set_primary_sim_slot (g_task_get_source_object (task), ctx->physical_slot,
++                                            (GAsyncReadyCallback) shared_set_primary_sim_slot_ready, task);
++        return;
++    }
++
++    ctx->logical_slot = slot->logical_slot;
++    qmi_client_uim_get_card_status (client, NULL, 10, NULL,
++                                   (GAsyncReadyCallback) switch_get_card_status_ready, task);
++}
++
++static void
++set_primary_sim_slot (MMIfaceModem        *self,
++                      guint                sim_slot,
++                      GAsyncReadyCallback  callback,
++                      gpointer             user_data)
++{
++    SetPrimarySimSlotContext *ctx;
++    QmiClient *client = NULL;
++    GTask *task;
++
++    if (!mm_shared_qmi_ensure_client (MM_SHARED_QMI (self), QMI_SERVICE_UIM,
++                                      &client, callback, user_data))
++        return;
++
++    task = g_task_new (self, NULL, callback, user_data);
++    ctx = g_new0 (SetPrimarySimSlotContext, 1);
++    ctx->physical_slot = sim_slot;
++    g_task_set_task_data (task, ctx, g_free);
++
++    qmi_client_uim_get_slot_status (QMI_CLIENT_UIM (client), NULL, 10, NULL,
++                                   (GAsyncReadyCallback) switch_get_slot_status_ready, task);
++}
+
+ /*****************************************************************************/
+
+@@ -170,6 +402,13 @@
+ }
+
+ static void
++iface_modem_init (MMIfaceModemInterface *iface)
++{
++    iface->set_primary_sim_slot = set_primary_sim_slot;
++    iface->set_primary_sim_slot_finish = set_primary_sim_slot_finish;
++}
++
++static void
+ mm_broadband_modem_qmi_qcom_soc_class_init (MMBroadbandModemQmiQcomSocClass *klass)
+ {
+     MMBroadbandModemQmiClass *broadband_modem_qmi_class = MM_BROADBAND_MODEM_QMI_CLASS (klass);
