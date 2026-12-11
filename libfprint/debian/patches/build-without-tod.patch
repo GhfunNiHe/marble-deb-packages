@@ -1,0 +1,35 @@
+diff -ruN a/libfprint/fp-context.c b/libfprint/fp-context.c
+--- a/libfprint/fp-context.c	2026-03-10 17:45:11.000000000 +0800
++++ b/libfprint/fp-context.c	2026-12-11 21:42:19.451559044 +0800
+@@ -300,7 +300,9 @@
+     g_object_run_dispose (G_OBJECT (priv->usb_ctx));
+   g_clear_object (&priv->usb_ctx);
+ 
++#if HAVE_LIBFPRINT_TOD
+   tod_shared_drivers_unregister ();
++#endif
+ 
+   G_OBJECT_CLASS (fp_context_parent_class)->finalize (object);
+ }
+@@ -357,7 +359,9 @@
+ fp_context_init (FpContext *self)
+ {
+   g_autoptr(GError) error = NULL;
++#if HAVE_LIBFPRINT_TOD
+   g_autoptr(GArray) shared_drivers = NULL;
++#endif
+   FpContextPrivate *priv = fp_context_get_instance_private (self);
+   guint i;
+ 
+@@ -365,9 +369,11 @@
+ 
+   priv->drivers = fpi_get_driver_types ();
+ 
++#if HAVE_LIBFPRINT_TOD
+   tod_shared_drivers_register ();
+   shared_drivers = tod_shared_drivers_get ();
+   g_array_prepend_vals (priv->drivers, shared_drivers->data, shared_drivers->len);
++#endif
+ 
+   if (get_drivers_allowlist_env ())
+     {

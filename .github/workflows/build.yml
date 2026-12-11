@@ -14,7 +14,8 @@ env:
   SRC_MODEMMANAGER_REPO: ${{ inputs.modemmanager_src_repo || 'https://gitlab.freedesktop.org/mobile-broadband/ModemManager' }}
   SRC_MODEMMANAGER_REF: ${{ inputs.modemmanager_src_ref }}  # empty = modemmanager/COMMIT
   SRC_CALLAUDIOD_POOL: https://deb.debian.org/debian/pool/main/c/callaudiod
-  SRC_LIBFPRINT_POOL: https://deb.debian.org/debian/pool/main/libf/libfprint
+  SRC_LIBFPRINT_ORIG_POOL: https://ports.ubuntu.com/ubuntu-ports/pool/main/libf/libfprint
+  SRC_LIBFPRINT_DEBIAN_POOL: https://deb.debian.org/debian/pool/main/libf/libfprint
   SRC_LIBSSC_REPO: ${{ inputs.libssc_src_repo || 'https://codeberg.org/DylanVanAssche/libssc' }}
   SRC_LIBSSC_REF: ${{ inputs.libssc_src_ref }}              # empty = v<changelog version>
   SRC_IIO_REPO: ${{ inputs.iio_src_repo || 'https://gitlab.freedesktop.org/hadess/iio-sensor-proxy' }}
@@ -325,10 +326,15 @@ jobs:
           mkdir -p "$RUNNER_TEMP/build/libfprint/src"
           cd "$RUNNER_TEMP/build/libfprint"
           while read -r digest archive; do
-            wget -q -O "$archive" "$SRC_LIBFPRINT_POOL/$archive"
+            case "$archive" in
+              *.orig.tar.*)    pool="$SRC_LIBFPRINT_ORIG_POOL" ;;
+              *.debian.tar.*)  pool="$SRC_LIBFPRINT_DEBIAN_POOL" ;;
+              *) echo "::error::unsupported libfprint source archive: $archive"; exit 1 ;;
+            esac
+            wget -q -O "$archive" "$pool/$archive"
           done < "$GITHUB_WORKSPACE/libfprint/SHA256SUMS"
           sha256sum -c "$GITHUB_WORKSPACE/libfprint/SHA256SUMS"
-          tar -xf libfprint_*.orig.tar.xz -C src --strip-components=1
+          tar -xf libfprint_*.orig.tar.* -C src --strip-components=1
           tar -xf libfprint_*.debian.tar.xz -C src
           cp -a "$GITHUB_WORKSPACE/libfprint/debian/." src/debian/
           cd src

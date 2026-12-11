@@ -1,3 +1,14 @@
+libfprint (1:1.95.1+tod1-1+marble1) unstable; urgency=medium
+
+  * Rebase onto the 1.95.1+tod1 source from Ubuntu resolute so the device
+    package is not older than the target archive.
+  * Keep the marble_fpc platform reader driver on aarch64.
+  * Disable the TOD library build; the device set only ships the core
+    runtime, GIR and development packages.
+  * Keep the libgusb2a/libgusb2 compatibility shlibs entry.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Fri, 11 Dec 2026 21:45:00 +0800
+
 libfprint (1:1.94.10-1+marble2) unstable; urgency=medium
 
   * Recommend marble-fpc-sensor from libfprint-2-2 so the QTEE backend and

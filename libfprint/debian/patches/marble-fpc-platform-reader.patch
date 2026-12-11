@@ -1,205 +1,6 @@
-Description: Discover the physical Xiaomi marble FPC 1540 and report finger presence
- Use the installed marble backend to authenticate the stock FPC application and
- read the hardware ID. Monitor hardware-confirmed finger down/up transitions
- while a client holds the reader. Require hardware authorization to enroll.
-Forwarded: no
-
---- a/meson.build
-+++ b/meson.build
-@@ -150,6 +150,10 @@
-     'elanspi'
- ]
- 
-+if host_machine.system() == 'linux' and host_machine.cpu_family() == 'aarch64'
-+    default_drivers += ['marble_fpc']
-+endif
-+
- if have_spi
-     default_drivers += spi_drivers
- endif
-@@ -211,6 +215,7 @@
-     'aes4000' : [ 'aeslib', 'aes3k' ],
-     'uru4000' : [ 'openssl' ],
-     'elanspi' : [ 'udev' ],
-+    'marble_fpc' : [ 'udev' ],
-     'virtual_image'          : [ 'virtual' ],
-     'virtual_device'         : [ 'virtual' ],
-     'virtual_device_storage' : [ 'virtual' ],
---- a/libfprint/meson.build
-+++ b/libfprint/meson.build
-@@ -133,6 +133,7 @@
-         [ 'drivers/elan.c' ],
-     'elanmoc' :
-         [ 'drivers/elanmoc/elanmoc.c' ],
-+    'marble_fpc' : [ 'drivers/marble_fpc.c' ],
-     'elanspi' :
-         [ 'drivers/elanspi.c' ],
-     'nb1010' :
---- a/libfprint/fpi-device.h
-+++ b/libfprint/fpi-device.h
-@@ -27,6 +27,7 @@
- /**
-  * FpiDeviceUdevSubtypeFlags:
-  * @FPI_DEVICE_UDEV_SUBTYPE_SPIDEV: The device requires an spidev node
-+ * @FPI_DEVICE_UDEV_SUBTYPE_PLATFORM: The device requires a named platform device
-  * @FPI_DEVICE_UDEV_SUBTYPE_HIDRAW: The device requires a hidraw node
-  *
-  * Bitfield of required hardware resources for a udev-backed device.
-@@ -34,6 +35,7 @@
- typedef enum {
-   FPI_DEVICE_UDEV_SUBTYPE_SPIDEV = 1 << 0,
-   FPI_DEVICE_UDEV_SUBTYPE_HIDRAW = 1 << 1,
-+  FPI_DEVICE_UDEV_SUBTYPE_PLATFORM = 1 << 2,
- } FpiDeviceUdevSubtypeFlags;
- 
- /**
-@@ -59,6 +61,7 @@
-     {
-       FpiDeviceUdevSubtypeFlags udev_types;
-       const gchar              *spi_acpi_id;
-+      const gchar              *platform_name;
-       struct
-       {
-         guint pid;
---- a/libfprint/fp-context.c
-+++ b/libfprint/fp-context.c
-@@ -493,6 +493,15 @@
-         for (entry = cls->id_table; entry->udev_types; entry++)
-           {
-             GList *matched_spidev = NULL, *matched_hidraw = NULL;
-+            g_autoptr(GUdevDevice) platform = NULL;
-+
-+            if (entry->udev_types & FPI_DEVICE_UDEV_SUBTYPE_PLATFORM)
-+              {
-+                platform =
-+                  g_udev_client_query_by_subsystem_and_name (udev_client, "platform", entry->platform_name);
-+                if (!platform || !g_udev_device_get_driver (platform))
-+                  continue;
-+              }
- 
-             if (entry->udev_types & FPI_DEVICE_UDEV_SUBTYPE_SPIDEV)
-               {
-@@ -537,6 +546,7 @@
-                                         async_device_init_done_cb,
-                                         context,
-                                         "fpi-driver-data", entry->driver_data,
-+                                        "fpi-udev-data-platform", platform ? g_udev_device_get_sysfs_path (platform) : NULL,
-                                         "fpi-udev-data-spidev", (matched_spidev ? g_udev_device_get_device_file (matched_spidev->data) : NULL),
-                                         "fpi-udev-data-hidraw", (matched_hidraw ? g_udev_device_get_device_file (matched_hidraw->data) : NULL),
-                                         NULL);
---- a/libfprint/fp-device-private.h
-+++ b/libfprint/fp-device-private.h
-@@ -49,6 +49,7 @@
-   {
-     gchar *spidev_path;
-     gchar *hidraw_path;
-+    gchar *platform_path;
-   } udev_data;
- 
-   gboolean        is_removed;
---- a/libfprint/fp-device.c
-+++ b/libfprint/fp-device.c
-@@ -53,6 +53,7 @@
-   PROP_FPI_USB_DEVICE,
-   PROP_FPI_UDEV_DATA_SPIDEV,
-   PROP_FPI_UDEV_DATA_HIDRAW,
-+  PROP_FPI_UDEV_DATA_PLATFORM,
-   PROP_FPI_DRIVER_DATA,
-   N_PROPS
- };
-@@ -165,7 +166,12 @@
-   FpDeviceClass *cls = FP_DEVICE_GET_CLASS (self);
-   FpDevicePrivate *priv = fp_device_get_instance_private (self);
- 
--  g_assert (cls->features != FP_DEVICE_FEATURE_NONE);
-+  /* Presence-only platform devices still implement probing and exclusive
-+   * open/close while advertising no biometric operation. */
-+  g_assert (cls->features != FP_DEVICE_FEATURE_NONE ||
-+            (cls->type == FP_DEVICE_TYPE_UDEV &&
-+             cls->id_table && (cls->id_table[0].udev_types & FPI_DEVICE_UDEV_SUBTYPE_PLATFORM) &&
-+             cls->probe && cls->open && cls->close && cls->enroll));
- 
-   priv->type = cls->type;
-   if (cls->nr_enroll_stages)
-@@ -234,6 +240,7 @@
-   g_clear_pointer (&priv->virtual_env, g_free);
-   g_clear_pointer (&priv->udev_data.spidev_path, g_free);
-   g_clear_pointer (&priv->udev_data.hidraw_path, g_free);
-+  g_clear_pointer (&priv->udev_data.platform_path, g_free);
- 
-   G_OBJECT_CLASS (fp_device_parent_class)->finalize (object);
- }
-@@ -304,6 +311,13 @@
-         g_value_set_string (value, NULL);
-       break;
- 
-+    case PROP_FPI_UDEV_DATA_PLATFORM:
-+      if (cls->type == FP_DEVICE_TYPE_UDEV)
-+        g_value_set_string (value, priv->udev_data.platform_path);
-+      else
-+        g_value_set_string (value, NULL);
-+      break;
-+
-     default:
-       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
-     }
-@@ -346,6 +360,13 @@
-     case PROP_FPI_UDEV_DATA_HIDRAW:
-       if (cls->type == FP_DEVICE_TYPE_UDEV)
-         priv->udev_data.hidraw_path = g_value_dup_string (value);
-+      else
-+        g_assert (g_value_get_string (value) == NULL);
-+      break;
-+
-+    case PROP_FPI_UDEV_DATA_PLATFORM:
-+      if (cls->type == FP_DEVICE_TYPE_UDEV)
-+        priv->udev_data.platform_path = g_value_dup_string (value);
-       else
-         g_assert (g_value_get_string (value) == NULL);
-       break;
-@@ -582,6 +603,19 @@
-                          G_PARAM_STATIC_STRINGS | G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY);
- 
-   /**
-+   * FpDevice::fpi-udev-data-platform: (skip)
-+   *
-+   * Sysfs path to the matched platform device.
-+   *
-+   * Stability: private
-+   */
-+  properties[PROP_FPI_UDEV_DATA_PLATFORM] =
-+    g_param_spec_string ("fpi-udev-data-platform",
-+                         "Platform device path", "Private: Sysfs path to the platform device",
-+                         NULL,
-+                         G_PARAM_STATIC_STRINGS | G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY);
-+
-+  /**
-    * FpDevice::fpi-driver-data: (skip)
-    *
-    * This property is only for internal purposes.
---- a/libfprint/fpi-device.c
-+++ b/libfprint/fpi-device.c
-@@ -421,7 +421,7 @@
-  * Get a subtype-specific hardware resource for this #FpDevice. Only permissible to call if the
-  * #FpDevice is of type %FP_DEVICE_TYPE_UDEV.
-  *
-- * Returns: Depends on @subtype; for SPIDEV/HIDRAW returns a path to the relevant device.
-+ * Returns: Depends on @subtype; SPIDEV/HIDRAW provide a device node; PLATFORM provides a sysfs path.
-  */
- gpointer
- fpi_device_get_udev_data (FpDevice *device, FpiDeviceUdevSubtypeFlags subtype)
-@@ -433,6 +433,9 @@
- 
-   switch (subtype)
-     {
-+    case FPI_DEVICE_UDEV_SUBTYPE_PLATFORM:
-+      return priv->udev_data.platform_path;
-+
-     case FPI_DEVICE_UDEV_SUBTYPE_HIDRAW:
-       return priv->udev_data.hidraw_path;
- 
---- /dev/null
-+++ b/libfprint/drivers/marble_fpc.c
+diff -ruN a/libfprint/drivers/marble_fpc.c b/libfprint/drivers/marble_fpc.c
+--- a/libfprint/drivers/marble_fpc.c	1970-01-01 08:00:00.000000000 +0800
++++ b/libfprint/drivers/marble_fpc.c	2026-12-11 21:32:57.701503084 +0800
 @@ -0,0 +1,313 @@
 +/* SPDX-License-Identifier: LGPL-2.1-or-later */
 +/* Side-mounted FPC 1540 on Xiaomi marble. The backend owns the QTEE session. */
@@ -514,3 +315,204 @@ Forwarded: no
 +  device->close = close_sensor;
 +  device->enroll = enroll;
 +}
+diff -ruN a/libfprint/fp-context.c b/libfprint/fp-context.c
+--- a/libfprint/fp-context.c	2026-03-10 17:45:11.000000000 +0800
++++ b/libfprint/fp-context.c	2026-12-11 21:32:57.698169750 +0800
+@@ -504,6 +504,15 @@
+         for (entry = cls->id_table; entry->udev_types; entry++)
+           {
+             GList *matched_spidev = NULL, *matched_hidraw = NULL;
++            g_autoptr(GUdevDevice) platform = NULL;
++
++            if (entry->udev_types & FPI_DEVICE_UDEV_SUBTYPE_PLATFORM)
++              {
++                platform =
++                  g_udev_client_query_by_subsystem_and_name (udev_client, "platform", entry->platform_name);
++                if (!platform || !g_udev_device_get_driver (platform))
++                  continue;
++              }
+ 
+             if (entry->udev_types & FPI_DEVICE_UDEV_SUBTYPE_SPIDEV)
+               {
+@@ -548,6 +557,7 @@
+                                         async_device_init_done_cb,
+                                         context,
+                                         "fpi-driver-data", entry->driver_data,
++                                        "fpi-udev-data-platform", platform ? g_udev_device_get_sysfs_path (platform) : NULL,
+                                         "fpi-udev-data-spidev", (matched_spidev ? g_udev_device_get_device_file (matched_spidev->data) : NULL),
+                                         "fpi-udev-data-hidraw", (matched_hidraw ? g_udev_device_get_device_file (matched_hidraw->data) : NULL),
+                                         NULL);
+diff -ruN a/libfprint/fp-device.c b/libfprint/fp-device.c
+--- a/libfprint/fp-device.c	2026-03-10 17:45:11.000000000 +0800
++++ b/libfprint/fp-device.c	2026-12-11 21:32:57.701503084 +0800
+@@ -53,6 +53,7 @@
+   PROP_FPI_USB_DEVICE,
+   PROP_FPI_UDEV_DATA_SPIDEV,
+   PROP_FPI_UDEV_DATA_HIDRAW,
++  PROP_FPI_UDEV_DATA_PLATFORM,
+   PROP_FPI_DRIVER_DATA,
+   N_PROPS
+ };
+@@ -165,7 +166,12 @@
+   FpDeviceClass *cls = FP_DEVICE_GET_CLASS (self);
+   FpDevicePrivate *priv = fp_device_get_instance_private (self);
+ 
+-  g_assert (cls->features != FP_DEVICE_FEATURE_NONE);
++  /* Presence-only platform devices still implement probing and exclusive
++   * open/close while advertising no biometric operation. */
++  g_assert (cls->features != FP_DEVICE_FEATURE_NONE ||
++            (cls->type == FP_DEVICE_TYPE_UDEV &&
++             cls->id_table && (cls->id_table[0].udev_types & FPI_DEVICE_UDEV_SUBTYPE_PLATFORM) &&
++             cls->probe && cls->open && cls->close && cls->enroll));
+ 
+   priv->type = cls->type;
+   if (cls->nr_enroll_stages)
+@@ -234,6 +240,7 @@
+   g_clear_pointer (&priv->virtual_env, g_free);
+   g_clear_pointer (&priv->udev_data.spidev_path, g_free);
+   g_clear_pointer (&priv->udev_data.hidraw_path, g_free);
++  g_clear_pointer (&priv->udev_data.platform_path, g_free);
+ 
+   G_OBJECT_CLASS (fp_device_parent_class)->finalize (object);
+ }
+@@ -304,6 +311,13 @@
+         g_value_set_string (value, NULL);
+       break;
+ 
++    case PROP_FPI_UDEV_DATA_PLATFORM:
++      if (cls->type == FP_DEVICE_TYPE_UDEV)
++        g_value_set_string (value, priv->udev_data.platform_path);
++      else
++        g_value_set_string (value, NULL);
++      break;
++
+     default:
+       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
+     }
+@@ -350,6 +364,13 @@
+         g_assert (g_value_get_string (value) == NULL);
+       break;
+ 
++    case PROP_FPI_UDEV_DATA_PLATFORM:
++      if (cls->type == FP_DEVICE_TYPE_UDEV)
++        priv->udev_data.platform_path = g_value_dup_string (value);
++      else
++        g_assert (g_value_get_string (value) == NULL);
++      break;
++
+     case PROP_FPI_DRIVER_DATA:
+       priv->driver_data = g_value_get_uint64 (value);
+       break;
+@@ -581,6 +602,19 @@
+                          NULL,
+                          G_PARAM_STATIC_STRINGS | G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY);
+ 
++  /**
++   * FpDevice::fpi-udev-data-platform: (skip)
++   *
++   * Sysfs path to the matched platform device.
++   *
++   * Stability: private
++   */
++  properties[PROP_FPI_UDEV_DATA_PLATFORM] =
++    g_param_spec_string ("fpi-udev-data-platform",
++                         "Platform device path", "Private: Sysfs path to the platform device",
++                         NULL,
++                         G_PARAM_STATIC_STRINGS | G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY);
++
+   /**
+    * FpDevice::fpi-driver-data: (skip)
+    *
+diff -ruN a/libfprint/fp-device-private.h b/libfprint/fp-device-private.h
+--- a/libfprint/fp-device-private.h	2026-03-10 17:45:11.000000000 +0800
++++ b/libfprint/fp-device-private.h	2026-12-11 21:32:57.698169750 +0800
+@@ -49,6 +49,7 @@
+   {
+     gchar *spidev_path;
+     gchar *hidraw_path;
++    gchar *platform_path;
+   } udev_data;
+ 
+   gboolean        is_removed;
+diff -ruN a/libfprint/fpi-device.c b/libfprint/fpi-device.c
+--- a/libfprint/fpi-device.c	2026-03-10 17:45:11.000000000 +0800
++++ b/libfprint/fpi-device.c	2026-12-11 21:32:57.701503084 +0800
+@@ -455,7 +455,7 @@
+  * Get a subtype-specific hardware resource for this #FpDevice. Only permissible to call if the
+  * #FpDevice is of type %FP_DEVICE_TYPE_UDEV.
+  *
+- * Returns: Depends on @subtype; for SPIDEV/HIDRAW returns a path to the relevant device.
++ * Returns: Depends on @subtype; SPIDEV/HIDRAW provide a device node; PLATFORM provides a sysfs path.
+  */
+ gpointer
+ fpi_device_get_udev_data (FpDevice *device, FpiDeviceUdevSubtypeFlags subtype)
+@@ -467,6 +467,9 @@
+ 
+   switch (subtype)
+     {
++    case FPI_DEVICE_UDEV_SUBTYPE_PLATFORM:
++      return priv->udev_data.platform_path;
++
+     case FPI_DEVICE_UDEV_SUBTYPE_HIDRAW:
+       return priv->udev_data.hidraw_path;
+ 
+diff -ruN a/libfprint/fpi-device.h b/libfprint/fpi-device.h
+--- a/libfprint/fpi-device.h	2026-03-10 17:45:11.000000000 +0800
++++ b/libfprint/fpi-device.h	2026-12-11 21:32:57.698169750 +0800
+@@ -28,6 +28,7 @@
+ /**
+  * FpiDeviceUdevSubtypeFlags:
+  * @FPI_DEVICE_UDEV_SUBTYPE_SPIDEV: The device requires an spidev node
++ * @FPI_DEVICE_UDEV_SUBTYPE_PLATFORM: The device requires a named platform device
+  * @FPI_DEVICE_UDEV_SUBTYPE_HIDRAW: The device requires a hidraw node
+  *
+  * Bitfield of required hardware resources for a udev-backed device.
+@@ -35,6 +36,7 @@
+ typedef enum {
+   FPI_DEVICE_UDEV_SUBTYPE_SPIDEV = 1 << 0,
+   FPI_DEVICE_UDEV_SUBTYPE_HIDRAW = 1 << 1,
++  FPI_DEVICE_UDEV_SUBTYPE_PLATFORM = 1 << 2,
+ } FpiDeviceUdevSubtypeFlags;
+ 
+ /**
+@@ -73,6 +75,7 @@
+     {
+       FpiDeviceUdevSubtypeFlags udev_types;
+       const gchar              *spi_acpi_id;
++      const gchar              *platform_name;
+       struct
+       {
+         guint pid;
+diff -ruN a/libfprint/meson.build b/libfprint/meson.build
+--- a/libfprint/meson.build	2026-03-10 17:45:11.000000000 +0800
++++ b/libfprint/meson.build	2026-12-11 21:33:12.828171257 +0800
+@@ -121,6 +121,7 @@
+     'vfs0050': files('drivers/vfs0050.c'),
+     'elan': files('drivers/elan.c'),
+     'elanmoc': files('drivers/elanmoc/elanmoc.c'),
++    'marble_fpc': files('drivers/marble_fpc.c'),
+     'elanspi': files('drivers/elanspi.c'),
+     'nb1010': files('drivers/nb1010.c'),
+     'virtual_image': files('drivers/virtual-image.c'),
+diff -ruN a/meson.build b/meson.build
+--- a/meson.build	2026-03-10 17:45:11.000000000 +0800
++++ b/meson.build	2026-12-11 21:33:12.301504538 +0800
+@@ -149,6 +149,10 @@
+     'focaltech_moc',
+ ]
+ 
++if host_machine.system() == 'linux' and host_machine.cpu_family() == 'aarch64'
++    default_drivers += ['marble_fpc']
++endif
++
+ spi_drivers = [
+     'elanspi'
+ ]
+@@ -213,6 +217,7 @@
+     'aes3500' : [ 'aeslib', 'aes3k' ],
+     'aes4000' : [ 'aeslib', 'aes3k' ],
+     'elanspi' : [ 'udev' ],
++    'marble_fpc' : [ 'udev' ],
+     'uru4000' : [ 'openssl' ],
+     'virtual_image'          : [ 'virtual' ],
+     'virtual_device'         : [ 'virtual' ],
