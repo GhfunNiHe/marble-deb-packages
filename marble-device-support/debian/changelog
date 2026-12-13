@@ -1,3 +1,10 @@
+marble-device-support (1.0.0-39) UNRELEASED; urgency=medium
+
+  * Select capture and loopback frame sizes for each camera sensor. Keep the
+    macro camera within its supported mode so all four V4L2 outputs stream.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Sun, 13 Dec 2026 07:00:00 +0800
+
 marble-device-support (1.0.0-38) UNRELEASED; urgency=medium
 
   * Let ModemManager initialize the QMI primary SIM session and remove the
