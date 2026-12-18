@@ -1,6 +1,6 @@
 name: Build Marble Deb Packages
 
-# Each package dir is overlaid onto the selected upstream source.
+# Package overlays supplement the selected source's own packaging when needed.
 
 # Source parameters: overridable per run via workflow_dispatch. Empty refs
 # fall back to the changelog version or <pkg>/COMMIT; keep them in sync.
@@ -30,7 +30,6 @@ on:
     branches:
       - main
     paths:
-      - 'marble-device-support/**'
       - 'swclock-offset/**'
       - 'marble-fpc-sensor/**'
       - 'firmware-xiaomi-marble/**'
@@ -250,6 +249,7 @@ jobs:
           {
             echo "SRC_FIRMWARE_URL=$(src_url "$SRC_FIRMWARE_REPO" "${SRC_FIRMWARE_REF:-$(cat firmware-xiaomi-marble/COMMIT)}")"
             echo "SRC_LIBQMI_URL=$(src_url "$SRC_LIBQMI_REPO" "${SRC_LIBQMI_REF:-$(cat libqmi/COMMIT)}")"
+            echo "SRC_DEVSUPPORT_URL=$(src_url "$SRC_DEVSUPPORT_REPO" "$SRC_DEVSUPPORT_REF")"
             echo "SRC_MODEMMANAGER_URL=$(src_url "$SRC_MODEMMANAGER_REPO" "${SRC_MODEMMANAGER_REF:-$(cat modemmanager/COMMIT)}")"
             echo "SRC_LIBSSC_URL=$(src_url "$SRC_LIBSSC_REPO" "${SRC_LIBSSC_REF:-v$LSVER}")"
             echo "SRC_IIO_URL=$(src_url "$SRC_IIO_REPO" "${SRC_IIO_REF:-$IIOVER}")"
@@ -298,15 +298,15 @@ jobs:
           dpkg-buildpackage -b -us -uc
           cp "$RUNNER_TEMP/build"/swclock-offset_*_all.deb "$GITHUB_WORKSPACE/out/"
 
-      # marble-device-support: after libqmi, marble-imsctl needs libqmi 1.39.1.
+      # Keep the source's debian/; marble-imsctl needs libqmi 1.39.1 built above.
       - name: "Build: marble-device-support"
         run: |
-          GIT_TERMINAL_PROMPT=0 timeout 5m git clone --depth 1 --branch "$SRC_DEVSUPPORT_REF" \
-            "$SRC_DEVSUPPORT_REPO" "$RUNNER_TEMP/build/marble-device-support"
-          cp -a marble-device-support/debian "$RUNNER_TEMP/build/marble-device-support/debian"
+          wget -c -q -O "$RUNNER_TEMP/build/marble-device-support.tar.gz" "$SRC_DEVSUPPORT_URL"
+          mkdir -p "$RUNNER_TEMP/build/marble-device-support"
+          tar -xf "$RUNNER_TEMP/build/marble-device-support.tar.gz" -C "$RUNNER_TEMP/build/marble-device-support" --strip-components=1
           cd "$RUNNER_TEMP/build/marble-device-support"
           dpkg-buildpackage -b -us -uc
-          cp "$RUNNER_TEMP/build"/*.deb "$GITHUB_WORKSPACE/out/"
+          cp "$RUNNER_TEMP/build"/marble-device-support_*.deb "$GITHUB_WORKSPACE/out/"
 
       # marble-fpc-sensor: FPC1540 QTEE helper and fprintd systemd integration,
       # built separately from marble-device-support to isolate its static QTEE deps.
