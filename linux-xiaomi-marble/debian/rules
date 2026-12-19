@@ -1,9 +1,14 @@
 #!/usr/bin/make -f
 
-KERNEL_VER = 7.3.6
+KERNEL_VER = 7.3.9
 KERNEL_ARCH = arm64
 SOC = sm8475
 PKG = linux-xiaomi-marble
+# Keep local and CI builds on the same arm64 tuning and ThinLTO parallelism.
+# Each value remains overridable for builders with a different CPU budget.
+KERNEL_JOBS ?= $(shell nproc)
+KERNEL_KCFLAGS ?= -mtune=cortex-x2
+KERNEL_LD ?= ld.lld --threads=$(KERNEL_JOBS) --thinlto-jobs=$(KERNEL_JOBS)
 # Reference config (verbatim from pmaports) plus our deviations as a fragment; CI lays both next to debian/.
 KERNEL_CONFIG = config-xiaomi-marble.aarch64
 EXTRA_CONFIG = extra-kernel.config
@@ -45,17 +50,20 @@ override_dh_auto_build:
 	cp $(KERNEL_CONFIG) .config; \
 	sh scripts/kconfig/merge_config.sh -m .config $(EXTRA_CONFIG); \
 	\
-	make ARCH=$(KERNEL_ARCH) CC="ccache clang" LLVM=1 \
+	make ARCH=$(KERNEL_ARCH) CC="ccache clang" LD="$(KERNEL_LD)" LLVM=1 \
+		KCFLAGS="$(KERNEL_KCFLAGS)" \
 		LOCALVERSION="$$LOCALVERSION_FULL" olddefconfig; \
-	make ARCH=$(KERNEL_ARCH) CC="ccache clang" LLVM=1 \
-		LOCALVERSION="$$LOCALVERSION_FULL" -j$$(nproc) \
+	make ARCH=$(KERNEL_ARCH) CC="ccache clang" LD="$(KERNEL_LD)" LLVM=1 \
+		KCFLAGS="$(KERNEL_KCFLAGS)" \
+		LOCALVERSION="$$LOCALVERSION_FULL" -j$(KERNEL_JOBS) \
 		Image modules qcom/$(DTB_NAME).dtb
 	mkdir -p "$(LOOPBACK_BUILD)"
 	tar -xf /usr/src/v4l2loopback.tar.bz2 -C "$(LOOPBACK_BUILD)" --strip-components=2 \
 		modules/v4l2loopback/Kbuild modules/v4l2loopback/v4l2loopback.c \
 		modules/v4l2loopback/v4l2loopback.h modules/v4l2loopback/v4l2loopback_formats.h
 	patch --batch --fuzz=0 -p1 -d "$(LOOPBACK_BUILD)" < debian/v4l2loopback/start-capture-at-next-frame.patch
-	$(MAKE) ARCH=$(KERNEL_ARCH) CC="ccache clang" LLVM=1 \
+	$(MAKE) ARCH=$(KERNEL_ARCH) CC="ccache clang" LD="$(KERNEL_LD)" LLVM=1 \
+		KCFLAGS="$(KERNEL_KCFLAGS)" \
 		LOCALVERSION="$$(cat .lkv_suffix)" M="$(LOOPBACK_BUILD)" modules
 
 override_dh_auto_install:
@@ -66,9 +74,11 @@ override_dh_auto_install:
 		debian/$(PKG)/usr/lib/modules/$$KREL/dtb/qcom \
 		debian/$(PKG)/usr/share/$(PKG); \
 	\
-	make ARCH=$(KERNEL_ARCH) CC="ccache clang" LLVM=1 \
+	make ARCH=$(KERNEL_ARCH) CC="ccache clang" LD="$(KERNEL_LD)" LLVM=1 \
+		KCFLAGS="$(KERNEL_KCFLAGS)" \
 		LOCALVERSION="$$(cat .lkv_suffix)" INSTALL_MOD_PATH="$(MODULE_STAGE)" modules_install; \
-	make ARCH=$(KERNEL_ARCH) CC="ccache clang" LLVM=1 M="$(LOOPBACK_BUILD)" \
+	make ARCH=$(KERNEL_ARCH) CC="ccache clang" LD="$(KERNEL_LD)" LLVM=1 M="$(LOOPBACK_BUILD)" \
+		KCFLAGS="$(KERNEL_KCFLAGS)" \
 		LOCALVERSION="$$(cat .lkv_suffix)" INSTALL_MOD_PATH="$(MODULE_STAGE)" modules_install; \
 	rm -rf debian/$(PKG)/usr/lib/modules/$$KREL/build; \
 	rm -rf debian/$(PKG)/usr/lib/modules/$$KREL/source; \

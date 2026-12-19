@@ -66,6 +66,11 @@ jobs:
       - name: Setup work dirs
         run: |
           mkdir -p "$RUNNER_TEMP/build" "$GITHUB_WORKSPACE/out"
+          KERNEL_JOBS=$(nproc)
+          echo "KERNEL_JOBS=$KERNEL_JOBS" >> "$GITHUB_ENV"
+          echo "KERNEL_KCFLAGS=-mtune=cortex-x2" >> "$GITHUB_ENV"
+          echo "KERNEL_LD=ld.lld --threads=$KERNEL_JOBS --thinlto-jobs=$KERNEL_JOBS" >> "$GITHUB_ENV"
+          echo "Kernel build parameters: jobs=$KERNEL_JOBS KCFLAGS=-mtune=cortex-x2 ThinLTO jobs=$KERNEL_JOBS"
           # debian/rules uses ${CCACHE_DIR:-$HOME/.ccache}; pin it here so the
           # kernel cache is the directory the cache steps below handle.
           mkdir -p "$HOME/.ccache"
