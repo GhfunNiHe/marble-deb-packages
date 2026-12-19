@@ -46,6 +46,7 @@ override_dh_auto_build:
 	export CCACHE_MAXSIZE="$${CCACHE_MAXSIZE:-10G}"; \
 	export CCACHE_SLOPPINESS="file_macro,locale,time_macros"; \
 	export CCACHE_NOHASHDIR="true"; \
+	echo "Kernel build parameters: jobs=$(KERNEL_JOBS) KCFLAGS=$(KERNEL_KCFLAGS) LD=$(KERNEL_LD)"; \
 	\
 	cp $(KERNEL_CONFIG) .config; \
 	sh scripts/kconfig/merge_config.sh -m .config $(EXTRA_CONFIG); \
