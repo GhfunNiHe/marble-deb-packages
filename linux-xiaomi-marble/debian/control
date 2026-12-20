@@ -12,6 +12,8 @@ Build-Depends:
  flex,
  libssl-dev,
  libelf-dev,
+ pahole (>= 1.22),
+ zstd,
  rsync,
  cpio,
  kmod,
@@ -43,5 +45,5 @@ Description: Linux kernel for Xiaomi Redmi Note 12 Turbo (marble)
  upgrades; an upgrade with no boot entry fails before the kernel and DTB are
  replaced.
  .
- Local deviations from the author's reference config live in the kconfig
- fragment extra-kernel.config, merged on top at build time.
+ The build applies the kernel's sm7475.config to arm64 defconfig, then
+ merges the Marble and Debian additions from extra-kernel.config.

@@ -1,11 +1,12 @@
-linux-xiaomi-marble (7.3.9+marble1) unstable; urgency=medium
+linux-xiaomi-marble (7.3.9+marble2) unstable; urgency=medium
 
-  * Update the Marble kernel package baseline to Linux 7.3.9.
-  * Include the stable fixes for CVE-2026-143204 and retain the existing
-    four-camera, audio, modem and board enablement configuration.
-  * Record the 7.3.9 ARM64 package and device acceptance validation.
+  * Use the upstream SM7475 config fragment and keep Marble changes in
+    extra-kernel.config.
+  * Strip packaged module debug sections with Kbuild.
+  * Retain the versioned kernel config in /boot for diagnosis.
+  * Resolve the installed boot config symlink under /usr/share.
 
- -- GhfunNiHe <n131235947+GhfunNiHe@users.noreply.github.com>  Sat, 19 Dec 2026 21:15:00 +0800
+ -- GhfunNiHe <n131235947+GhfunNiHe@users.noreply.github.com>  Sun, 20 Dec 2026 18:30:00 +0800
 
 linux-xiaomi-marble (7.3.6+marble1~local5+pmdebug1) unstable; urgency=medium
 

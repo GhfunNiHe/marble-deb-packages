@@ -1,7 +1,7 @@
 name: Build Kernel Deb
 
 # Standalone kernel build, triggered by kernel packaging pushes: 30-90 min even with a warm ccache.
-# Same layout contract as build.yml: vmlinuz + DTB in /boot, no initramfs, ESP synced by postinst.
+# postinst syncs the Image and DTB to the ESP. The versioned config stays in /boot.
 
 on:
   push:
@@ -56,7 +56,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             build-essential debhelper fakeroot dpkg-dev ccache git ca-certificates wget \
-            bc bison flex libssl-dev libelf-dev dwarves \
+            bc bison flex libssl-dev libelf-dev pahole \
             rsync cpio kmod python3 zstd xz-utils lz4 \
             clang lld llvm
 
@@ -102,7 +102,7 @@ jobs:
           commit=$(git --git-dir="$objects" rev-parse 'FETCH_HEAD^{commit}')
           git --git-dir="$objects" --work-tree="$src" checkout -q "$commit" -- .
           cp -a linux-xiaomi-marble/debian "$src/debian"
-          cp linux-xiaomi-marble/config-xiaomi-marble.aarch64 linux-xiaomi-marble/extra-kernel.config "$src/"
+          cp linux-xiaomi-marble/extra-kernel.config "$src/"
           echo "KSRC=$src" >> "$GITHUB_ENV"
           printf 'KERNEL_COMMIT_HASH=%.7s\n' "$commit" >> "$GITHUB_ENV"
 

@@ -9,8 +9,7 @@ PKG = linux-xiaomi-marble
 KERNEL_JOBS ?= $(shell nproc)
 KERNEL_KCFLAGS ?= -mtune=cortex-x2
 KERNEL_LD ?= ld.lld --threads=$(KERNEL_JOBS) --thinlto-jobs=$(KERNEL_JOBS)
-# Reference config (verbatim from pmaports) plus our deviations as a fragment; CI lays both next to debian/.
-KERNEL_CONFIG = config-xiaomi-marble.aarch64
+# Apply the Debian and board-specific additions after the kernel's SM7475 fragment.
 EXTRA_CONFIG = extra-kernel.config
 DTB_NAME = sm8475-xiaomi-marble
 LOOPBACK_BUILD = $(CURDIR)/debian/build-v4l2loopback
@@ -48,7 +47,9 @@ override_dh_auto_build:
 	export CCACHE_NOHASHDIR="true"; \
 	echo "Kernel build parameters: jobs=$(KERNEL_JOBS) KCFLAGS=$(KERNEL_KCFLAGS) LD=$(KERNEL_LD)"; \
 	\
-	cp $(KERNEL_CONFIG) .config; \
+	make ARCH=$(KERNEL_ARCH) CC="ccache clang" LD="$(KERNEL_LD)" LLVM=1 \
+		KCFLAGS="$(KERNEL_KCFLAGS)" \
+		LOCALVERSION="$$LOCALVERSION_FULL" defconfig sm7475.config; \
 	sh scripts/kconfig/merge_config.sh -m .config $(EXTRA_CONFIG); \
 	\
 	make ARCH=$(KERNEL_ARCH) CC="ccache clang" LD="$(KERNEL_LD)" LLVM=1 \
@@ -68,7 +69,7 @@ override_dh_auto_build:
 		LOCALVERSION="$$(cat .lkv_suffix)" M="$(LOOPBACK_BUILD)" modules
 
 override_dh_auto_install:
-	# /boot carries only what the boot chain reads: Image (as vmlinuz-<ver>) and the DTB.
+	# Keep the resolved config in /boot and preserve the previous lookup path.
 	set -e; KREL=$$(cat include/config/kernel.release); \
 	install -d \
 		debian/$(PKG)/boot \
@@ -77,10 +78,10 @@ override_dh_auto_install:
 	\
 	make ARCH=$(KERNEL_ARCH) CC="ccache clang" LD="$(KERNEL_LD)" LLVM=1 \
 		KCFLAGS="$(KERNEL_KCFLAGS)" \
-		LOCALVERSION="$$(cat .lkv_suffix)" INSTALL_MOD_PATH="$(MODULE_STAGE)" modules_install; \
+		LOCALVERSION="$$(cat .lkv_suffix)" INSTALL_MOD_STRIP=1 INSTALL_MOD_PATH="$(MODULE_STAGE)" modules_install; \
 	make ARCH=$(KERNEL_ARCH) CC="ccache clang" LD="$(KERNEL_LD)" LLVM=1 M="$(LOOPBACK_BUILD)" \
 		KCFLAGS="$(KERNEL_KCFLAGS)" \
-		LOCALVERSION="$$(cat .lkv_suffix)" INSTALL_MOD_PATH="$(MODULE_STAGE)" modules_install; \
+		LOCALVERSION="$$(cat .lkv_suffix)" INSTALL_MOD_STRIP=1 INSTALL_MOD_PATH="$(MODULE_STAGE)" modules_install; \
 	rm -rf debian/$(PKG)/usr/lib/modules/$$KREL/build; \
 	rm -rf debian/$(PKG)/usr/lib/modules/$$KREL/source; \
 	\
@@ -93,13 +94,12 @@ override_dh_auto_install:
 	\
 	install -Dm644 include/config/kernel.release \
 		debian/$(PKG)/usr/share/$(PKG)/kernel.release; \
-	install -Dm644 .config \
-		debian/$(PKG)/usr/share/$(PKG)/config-$$KREL
+	install -Dm644 .config debian/$(PKG)/boot/config-$$KREL; \
+	ln -sf /boot/config-$$KREL debian/$(PKG)/usr/share/$(PKG)/config-$$KREL
 	install -Dm644 /usr/share/doc/v4l2loopback-source/copyright \
 		debian/$(PKG)/usr/share/doc/$(PKG)/v4l2loopback.copyright
 
-# Kernel binaries must never be stripped; modules keep their debug info
-# (no INSTALL_MOD_STRIP), so skip dh_strip entirely.
+# Kbuild strips module debug sections before compression during modules_install.
 override_dh_strip:
 
 # Built on Fedora hosts without dpkg shlib metadata (see README).
