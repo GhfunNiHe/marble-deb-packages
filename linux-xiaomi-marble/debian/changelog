@@ -1,3 +1,11 @@
+linux-xiaomi-marble (7.3.9+marble4) unstable; urgency=medium
+
+  * Disable the S5K3P9 sensor's fixed horizontal and vertical flips to keep
+    the front camera upright in portrait mode. Report the resulting GRBG
+    Bayer order so libcamera decodes red and blue correctly.
+
+ -- GhfunNiHe <n131235947+GhfunNiHe@users.noreply.github.com>  Mon, 21 Dec 2026 21:30:00 +0800
+
 linux-xiaomi-marble (7.3.9+marble2) unstable; urgency=medium
 
   * Use the upstream SM7475 config fragment and keep Marble changes in
