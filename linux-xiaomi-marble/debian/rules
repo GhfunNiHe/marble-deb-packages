@@ -64,6 +64,7 @@ override_dh_auto_build:
 		modules/v4l2loopback/Kbuild modules/v4l2loopback/v4l2loopback.c \
 		modules/v4l2loopback/v4l2loopback.h modules/v4l2loopback/v4l2loopback_formats.h
 	patch --batch --fuzz=0 -p1 -d "$(LOOPBACK_BUILD)" < debian/v4l2loopback/start-capture-at-next-frame.patch
+	patch --batch --fuzz=0 -p1 -d "$(LOOPBACK_BUILD)" < debian/v4l2loopback/negotiate-preview-rates.patch
 	$(MAKE) ARCH=$(KERNEL_ARCH) CC="ccache clang" LD="$(KERNEL_LD)" LLVM=1 \
 		KCFLAGS="$(KERNEL_KCFLAGS)" \
 		LOCALVERSION="$$(cat .lkv_suffix)" M="$(LOOPBACK_BUILD)" modules

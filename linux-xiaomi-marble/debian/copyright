@@ -40,11 +40,11 @@ Files: debian/*
 Copyright: 2026 GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>
 License: GPL-2.0-only
 
-Files: debian/v4l2loopback/start-capture-at-next-frame.patch
+Files: debian/v4l2loopback/*.patch
 Copyright: 2026 GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>
 License: GPL-2+
-Comment: The fresh-frame change for on-demand readers is a local marble
- packaging patch to the Debian v4l2loopback source.
+Comment: The on-demand capture and frame rate negotiation changes are local
+ Marble packaging patches to the Debian v4l2loopback source.
 
 Files: debian/build-v4l2loopback/*
 Copyright: 2005-2009 Vasily Levin

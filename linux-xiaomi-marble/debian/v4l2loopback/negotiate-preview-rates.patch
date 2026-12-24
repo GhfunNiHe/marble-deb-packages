@@ -1,0 +1,243 @@
+Description: Negotiate 60 or 30 fps with an on-demand camera producer
+ A 60 fps writer can opt into discrete 60 and 30 fps intervals using bit 31
+ of its private CLIENT_USAGE subscription. This keeps a single camera visible
+ to clients with a 30 fps ceiling while preferring 60 for other applications.
+ Keep probes local to the capture fd. On stream start or a live rate change,
+ the writer reads the selected interval with VIDIOC_G_PARM and paces frames.
+ Restore the current reader's rate when a producer reconnects.
+ Apply after start-capture-at-next-frame.patch.
+Origin: other, local marble kernel packaging for v4l2loopback 0.15.4-2
+Forwarded: no
+
+--- a/v4l2loopback.c
++++ b/v4l2loopback.c
+@@ -349,6 +349,7 @@
+ 	struct v4l2_pix_format pix_format;
+ 	bool pix_format_has_valid_sizeimage;
+ 	struct v4l2_captureparm capture_param;
++	bool dual_rate; /* active producer offers both 60 and 30 fps */
+ 	unsigned long frame_jiffies;
+
+ 	/* ctrls */
+@@ -411,6 +412,7 @@
+ 	u32 format_token; /* token (if any) for type used in call to S_FMT or
+ 			   * REQBUFS */
+ 	u32 stream_token; /* token (if any) for type used in call to STREAMON */
++	bool half_rate; /* reader's selection survives buffer probes and pauses */
+ 	u32 buffer_count; /* number of buffers (if any) that opener acquired via
+ 			   * REQBUFS */
+ 	s64 read_position; /* sequence number of the next 'captured' frame */
+@@ -820,6 +822,8 @@
+ #define V4L2_EVENT_PRI_CLIENT_USAGE \
+ 	(V4L2LOOPBACK_EVENT_BASE + V4L2LOOPBACK_EVENT_OFFSET + 1)
+
++#define CLIENT_USAGE_F_60_30 BIT(31)
++
+ struct v4l2_event_client_usage {
+ 	__u32 count;
+ };
+@@ -1011,6 +1015,20 @@
+ 	}
+ 	return 0;
+ }
++
++static struct v4l2_fract preview_interval(bool half_rate)
++{
++	return (struct v4l2_fract){ 1, half_rate ? 30 : 60 };
++}
++
++/* Commit a reader's selection only once it owns the stream token. */
++static void set_preview_rate(struct v4l2_loopback_device *dev, bool half_rate)
++{
++	struct v4l2_fract tpf = preview_interval(half_rate);
++
++	set_timeperframe(dev, &tpf);
++}
++
+ /* returns frameinterval (fps) for the set resolution
+  * called on VIDIOC_ENUM_FRAMEINTERVALS
+  */
+@@ -1020,21 +1038,21 @@
+ 	struct v4l2_loopback_device *dev = v4l2loopback_getdevice(file);
+ 	struct v4l2_loopback_opener *opener = v4l2l_f_to_opener(file, fh);
+
+-	/* there can be only one... */
+-	if (argp->index)
+-		return -EINVAL;
+-
+ 	if (dev->keep_format || has_other_owners(opener, dev)) {
+-		/* keep_format also locks the frame rate */
++		bool dual_rate = READ_ONCE(dev->dual_rate);
++
++		if (argp->index > (dual_rate ? 1 : 0))
++			return -EINVAL;
+ 		if (argp->width != dev->pix_format.width ||
+ 		    argp->height != dev->pix_format.height ||
+ 		    argp->pixel_format != dev->pix_format.pixelformat)
+ 			return -EINVAL;
+
+ 		argp->type = V4L2_FRMIVAL_TYPE_DISCRETE;
+-		argp->discrete = dev->capture_param.timeperframe;
++		argp->discrete = dual_rate ? preview_interval(argp->index == 1) :
++					     dev->capture_param.timeperframe;
+ 	} else {
+-		if (argp->width < dev->min_width ||
++		if (argp->index || argp->width < dev->min_width ||
+ 		    argp->width > dev->max_width ||
+ 		    argp->height < dev->min_height ||
+ 		    argp->height > dev->max_height ||
+@@ -1283,7 +1301,11 @@
+ 	struct v4l2_loopback_opener *opener = v4l2l_f_to_opener(file, fh);
+ 	if (check_buffer_capability(dev, opener, parm->type) < 0)
+ 		return -EINVAL;
++	spin_lock_bh(&dev->lock);
+ 	parm->parm.capture = dev->capture_param;
++	if (dev->dual_rate && parm->type == V4L2_BUF_TYPE_VIDEO_CAPTURE)
++		parm->parm.capture.timeperframe = preview_interval(opener->half_rate);
++	spin_unlock_bh(&dev->lock);
+ 	return 0;
+ }
+
+@@ -1303,18 +1325,39 @@
+ 	if (check_buffer_capability(dev, opener, parm->type) < 0)
+ 		return -EINVAL;
+
++	spin_lock_bh(&dev->lock);
++	if (dev->dual_rate && parm->type == V4L2_BUF_TYPE_VIDEO_CAPTURE) {
++		struct v4l2_fract tpf = parm->parm.capture.timeperframe;
++		bool previous = opener->half_rate;
++
++		/* Pick the nearest fps, preferring 60 for ties and reset (0/0). */
++		opener->half_rate = tpf.denominator &&
++			tpf.denominator < 45ULL * tpf.numerator;
++		if (has_capture_token(opener->stream_token) &&
++		    previous != opener->half_rate) {
++			set_preview_rate(dev, opener->half_rate);
++			client_usage_queue_event(dev->vdev);
++		}
++		parm->parm.capture = dev->capture_param;
++		parm->parm.capture.timeperframe = preview_interval(opener->half_rate);
++		spin_unlock_bh(&dev->lock);
++		return 0;
++	}
++
+ 	switch (parm->type) {
+ 	case V4L2_BUF_TYPE_VIDEO_CAPTURE:
+ 		set_timeperframe(dev, &parm->parm.capture.timeperframe);
+ 		break;
+ 	case V4L2_BUF_TYPE_VIDEO_OUTPUT:
+-		set_timeperframe(dev, &parm->parm.output.timeperframe);
++		if (!dev->dual_rate)
++			set_timeperframe(dev, &parm->parm.output.timeperframe);
+ 		break;
+ 	default:
+-		return -EINVAL;
+-	}
+-
++		spin_unlock_bh(&dev->lock);
++		return -EINVAL;
++	}
+ 	parm->parm.capture = dev->capture_param;
++	spin_unlock_bh(&dev->lock);
+ 	return 0;
+ }
+
+@@ -2054,7 +2097,7 @@
+
+ /* ------------- STREAMING ------------------- */
+
+-static bool output_subscribed_to_usage(struct video_device *vdev)
++static bool output_subscribed_to_usage(struct video_device *vdev, u32 required)
+ {
+ 	struct v4l2_subscribed_event *sev;
+ 	struct v4l2_fh *fh;
+@@ -2067,7 +2110,7 @@
+ 			continue;
+ 		list_for_each_entry(sev, &fh->subscribed, list) {
+ 			if (sev->type == V4L2_EVENT_PRI_CLIENT_USAGE && !sev->id) {
+-				subscribed = true;
++				subscribed = (sev->flags & required) == required;
+ 				break;
+ 			}
+ 		}
+@@ -2075,6 +2118,27 @@
+ 	}
+ 	spin_unlock_irqrestore(&vdev->fh_lock, flags);
+ 	return subscribed;
++}
++
++/* A replacement producer can start while the reader is still streaming.
++ * The caller holds dev->lock, which protects the stream token and rate. */
++static void restore_reader_rate(struct v4l2_loopback_device *dev)
++{
++	struct video_device *vdev = dev->vdev;
++	struct v4l2_fh *fh;
++	unsigned long flags;
++
++	spin_lock_irqsave(&vdev->fh_lock, flags);
++	list_for_each_entry(fh, &vdev->fh_list, list) {
++		struct v4l2_loopback_opener *reader = fh_to_opener(fh);
++
++		if (has_capture_token(reader->stream_token)) {
++			set_preview_rate(dev, reader->half_rate);
++			break;
++		}
++	}
++	spin_unlock_irqrestore(&vdev->fh_lock, flags);
++	client_usage_queue_event(vdev);
+ }
+
+ /* start streaming
+@@ -2103,19 +2167,29 @@
+ 		if (dev->stream_tokens & token) {
+ 			/* The producer starts its camera on the usage event. */
+ 			if (!dev->sustain_framerate && !dev->timeout_jiffies &&
+-			    output_subscribed_to_usage(dev->vdev)) {
++			    output_subscribed_to_usage(dev->vdev, 0)) {
+ 				opener->read_position = dev->write_position;
+ 				opener->reread_count = dev->reread_count;
+ 			}
+ 			acquire_token(dev, opener, stream, token);
++			if (dev->dual_rate)
++				set_preview_rate(dev, opener->half_rate);
+ 			client_usage_queue_event(dev->vdev);
+ 		}
+ 		spin_unlock_bh(&dev->lock);
+ 		return 0;
+ 	case V4L2_BUF_TYPE_VIDEO_OUTPUT:
+ 		spin_lock_bh(&dev->lock);
+-		if (dev->stream_tokens & token)
++		if (dev->stream_tokens & token) {
++			struct v4l2_fract tpf = dev->capture_param.timeperframe;
++
+ 			acquire_token(dev, opener, stream, token);
++			WRITE_ONCE(dev->dual_rate, tpf.numerator == 1 &&
++				   tpf.denominator == 60 &&
++				   output_subscribed_to_usage(dev->vdev, CLIENT_USAGE_F_60_30));
++			if (dev->dual_rate && !has_capture_token(dev->stream_tokens))
++				restore_reader_rate(dev);
++		}
+ 		spin_unlock_bh(&dev->lock);
+ 		return 0;
+ 	default:
+@@ -2148,8 +2222,10 @@
+ 	switch (type) {
+ 	case V4L2_BUF_TYPE_VIDEO_OUTPUT:
+ 		spin_lock_bh(&dev->lock);
+-		if (opener->stream_token & token)
++		if (opener->stream_token & token) {
++			WRITE_ONCE(dev->dual_rate, false);
+ 			release_token(dev, opener, stream);
++		}
+ 		spin_unlock_bh(&dev->lock);
+ 		/* reset output queue */
+ 		if (dev->used_buffer_count > 0)
+@@ -2158,6 +2234,8 @@
+ 	case V4L2_BUF_TYPE_VIDEO_CAPTURE:
+ 		spin_lock_bh(&dev->lock);
+ 		if (opener->stream_token & token) {
++			if (dev->dual_rate)
++				set_preview_rate(dev, false);
+ 			release_token(dev, opener, stream);
+ 			client_usage_queue_event(dev->vdev);
+ 		}

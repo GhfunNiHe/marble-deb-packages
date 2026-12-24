@@ -1,3 +1,18 @@
+linux-xiaomi-marble (7.3.9+marble6) unstable; urgency=medium
+
+  * Include the OV64B40 1920x1080 60 fps mode from marble-7.3.
+  * Let on-demand camera producers offer 60 fps by default and negotiate
+    30 fps for clients such as Snapshot on the same V4L2 device.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Thu, 24 Dec 2026 21:58:00 +0800
+
+linux-xiaomi-marble (7.3.9+marble5) unstable; urgency=medium
+
+  * Enable the GT9764 lens actuator on the OV64B40 main camera. Expose its
+    absolute focus control and link the lens to the sensor for libcamera.
+
+ -- GhfunNiHe <n131235947+GhfunNiHe@users.noreply.github.com>  Wed, 23 Dec 2026 14:50:00 +0800
+
 linux-xiaomi-marble (7.3.9+marble4) unstable; urgency=medium
 
   * Disable the S5K3P9 sensor's fixed horizontal and vertical flips to keep
