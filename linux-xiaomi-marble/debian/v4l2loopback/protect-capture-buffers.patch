@@ -1,0 +1,346 @@
+Description: Keep on-demand camera frames stable until the reader returns them
+ A CLIENT_USAGE producer shares the capture queue's pages. Only return
+ writable pages to the writer. A slow reader gets the latest complete
+ frame, and can hold any dequeued frame until QBUF or STREAMOFF. Preserve
+ its ownership across producer reconnects. Leave non-subscribed writers,
+ timeout images and sustained output on the original queue.
+ Bit 0 in the second word of CLIENT_USAGE advertises that OUTPUT DQBUF
+ after STREAMON reserves a writable slot. Earlier drivers zero that word.
+ Apply after notify-resolution-change.patch.
+Origin: other, local marble kernel packaging for v4l2loopback 0.15.4-2
+Forwarded: no
+
+--- a/v4l2loopback.c
++++ b/v4l2loopback.c
+@@ -376,6 +376,15 @@
+ 	s64 write_position; /* sequence number of last 'displayed' buffer plus
+ 			     * one */
+
++	/* On-demand writers and the single streaming capture owner share
++	 * the same pages. Protect these masks and the latest frame with lock.
++	 */
++	bool on_demand;
++	bool mmap_capture;
++	unsigned long capture_queued;
++	unsigned long publishing;
++	unsigned long pending_frame;
++
+ 	/* synchronization between openers */
+ 	atomic_t open_count;
+ 	struct mutex image_mutex; /* mutex for allocating image(s) and
+@@ -824,8 +833,11 @@
+
+ #define CLIENT_USAGE_F_60_30 BIT(31)
+
++/* First word is unchanged for producers built against 0.15.4. */
++#define CLIENT_USAGE_CAP_SAFE_OUTPUT BIT(0)
+ struct v4l2_event_client_usage {
+ 	__u32 count;
++	__u32 capabilities;
+ };
+
+ /* global module data */
+@@ -1725,7 +1737,7 @@
+ 	switch (reqbuf->memory) {
+ 	case V4L2_MEMORY_MMAP:
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 20, 0)
+-		reqbuf->capabilities = 0; /* only guarantee MMAP support */
++		reqbuf->capabilities = V4L2_BUF_CAP_SUPPORTS_MMAP;
+ #endif
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 16, 0)
+ 		reqbuf->flags = 0; /* no memory consistency support */
+@@ -1871,6 +1883,47 @@
+ 	return 0;
+ }
+
++/* DQBUF on the producer must never return a slot held by a reader.
++ * Keep the newest completed frame readable while the next one is filled.
++ */
++static unsigned long writable_slots(struct v4l2_loopback_device *dev)
++{
++	unsigned long slots;
++
++	if (!dev->used_buffer_count)
++		return 0;
++	slots = GENMASK(dev->used_buffer_count - 1, 0);
++
++	if (dev->mmap_capture)
++		slots &= dev->capture_queued & ~dev->pending_frame;
++	return slots & ~dev->publishing;
++}
++
++static int reserve_slot(struct v4l2_loopback_device *dev)
++{
++	unsigned long slots = writable_slots(dev);
++	u32 next;
++
++	if (!slots)
++		return -EAGAIN;
++	next = v4l2l_mod64(dev->write_position, dev->used_buffer_count);
++	if (!(slots & BIT(next)))
++		next = __ffs(slots);
++	dev->publishing |= BIT(next);
++	return next;
++}
++
++static bool output_ready(struct v4l2_loopback_device *dev)
++{
++	bool ready;
++
++	spin_lock_bh(&dev->lock);
++	ready = has_output_token(dev->stream_tokens) || !dev->on_demand ||
++		writable_slots(dev);
++	spin_unlock_bh(&dev->lock);
++	return ready;
++}
++
+ static void buffer_written(struct v4l2_loopback_device *dev,
+ 			   struct v4l2l_buffer *buf)
+ {
+@@ -1888,6 +1941,10 @@
+ 					      dev->used_buffer_count)] =
+ 			buf->buffer.index;
+
++		dev->publishing &= ~BIT(buf->buffer.index);
++		if (dev->on_demand && dev->mmap_capture &&
++		    (dev->capture_queued & BIT(buf->buffer.index)))
++			dev->pending_frame = BIT(buf->buffer.index);
+ 		++dev->write_position;
+ 		dev->reread_count = 0;
+ 		spin_unlock_bh(&dev->lock);
+@@ -1932,9 +1989,22 @@
+ 	case V4L2_BUF_TYPE_VIDEO_CAPTURE:
+ 		dprintkrw("QBUF(CAPTURE, index=%u) -> " BUFFER_DEBUG_FMT_STR,
+ 			  index, BUFFER_DEBUG_FMT_ARGS(buf));
++		spin_lock_bh(&dev->lock);
++		dev->capture_queued |= BIT(index);
++		spin_unlock_bh(&dev->lock);
++		wake_up_all(&dev->read_event);
+ 		set_queued(buf->flags);
+ 		break;
+ 	case V4L2_BUF_TYPE_VIDEO_OUTPUT:
++		spin_lock_bh(&dev->lock);
++		if (dev->on_demand && dev->mmap_capture &&
++		    (!(dev->capture_queued & BIT(index)) ||
++		     (dev->pending_frame & BIT(index)))) {
++			dev->publishing &= ~BIT(index);
++			spin_unlock_bh(&dev->lock);
++			return -EAGAIN;
++		}
++		spin_unlock_bh(&dev->lock);
+ 		dprintkrw("QBUF(OUTPUT, index=%u) -> " BUFFER_DEBUG_FMT_STR,
+ 			  index, BUFFER_DEBUG_FMT_ARGS(buf));
+ 		if (!(bufd->buffer.flags & V4L2_BUF_FLAG_TIMESTAMP_COPY) &&
+@@ -1987,8 +2057,12 @@
+
+ 	spin_lock_bh(&dev->lock);
+ 	check_timers(dev);
+-	ret = dev->write_position > opener->read_position ||
+-	      dev->reread_count > opener->reread_count || dev->timeout_happened;
++	if (dev->on_demand && dev->mmap_capture)
++		ret = dev->pending_frame != 0;
++	else
++		ret = dev->write_position > opener->read_position ||
++		      dev->reread_count > opener->reread_count ||
++		      dev->timeout_happened;
+ 	spin_unlock_bh(&dev->lock);
+ 	return ret;
+ }
+@@ -2001,12 +2075,10 @@
+ 	int pos, timeout_happened;
+ 	u32 index;
+
+-	if ((file->f_flags & O_NONBLOCK) &&
+-	    (dev->write_position <= opener->read_position &&
+-	     dev->reread_count <= opener->reread_count &&
+-	     !dev->timeout_happened))
++	if ((file->f_flags & O_NONBLOCK) && !can_read(dev, opener))
+ 		return -EAGAIN;
+-	wait_event_interruptible(dev->read_event, can_read(dev, opener));
++	if (wait_event_interruptible(dev->read_event, can_read(dev, opener)))
++		return -ERESTARTSYS;
+
+ 	mutex_lock(&dev->image_mutex);
+ 	if (!dev->image || dev->used_buffer_count == 0) {
+@@ -2014,6 +2086,19 @@
+ 		return -EINVAL;
+ 	}
+ 	spin_lock_bh(&dev->lock);
++	if (dev->on_demand && dev->mmap_capture) {
++		int slot = -EAGAIN;
++
++		if (dev->pending_frame) {
++			slot = __ffs(dev->pending_frame);
++			dev->capture_queued &= ~dev->pending_frame;
++			dev->pending_frame = 0;
++			opener->read_position = dev->write_position;
++		}
++		spin_unlock_bh(&dev->lock);
++		mutex_unlock(&dev->image_mutex);
++		return slot;
++	}
+ 	if (dev->write_position == opener->read_position) {
+ 		if (dev->reread_count > opener->reread_count + 2)
+ 			opener->reread_count = dev->reread_count - 1;
+@@ -2082,6 +2167,30 @@
+ 		unset_flags(buf->flags);
+ 		break;
+ 	case V4L2_BUF_TYPE_VIDEO_OUTPUT:
++		spin_lock_bh(&dev->lock);
++		if (dev->on_demand) {
++			for (;;) {
++				if (!opener->stream_token || !dev->on_demand) {
++					spin_unlock_bh(&dev->lock);
++					return -EPIPE;
++				}
++				index = reserve_slot(dev);
++				if (index >= 0)
++					break;
++				spin_unlock_bh(&dev->lock);
++				if (file->f_flags & O_NONBLOCK)
++					return -EAGAIN;
++				if (wait_event_interruptible(dev->read_event,
++							     output_ready(dev)))
++					return -ERESTARTSYS;
++				spin_lock_bh(&dev->lock);
++			}
++			*buf = dev->buffers[index].buffer;
++			spin_unlock_bh(&dev->lock);
++			unset_flags(buf->flags);
++			break;
++		}
++		spin_unlock_bh(&dev->lock);
+ 		spin_lock_bh(&dev->list_lock);
+
+ 		bufd = list_first_entry_or_null(&dev->outbufs_list,
+@@ -2177,11 +2286,12 @@
+ 		}
+ 		if (dev->stream_tokens & token) {
+ 			/* The producer starts its camera on the usage event. */
+-			if (!dev->sustain_framerate && !dev->timeout_jiffies &&
+-			    output_subscribed_to_usage(dev->vdev, 0)) {
++			if (dev->on_demand) {
+ 				opener->read_position = dev->write_position;
+ 				opener->reread_count = dev->reread_count;
+ 			}
++			dev->mmap_capture = opener->io_method == V4L2L_IO_MMAP;
++			dev->pending_frame = 0;
+ 			acquire_token(dev, opener, stream, token);
+ 			if (dev->dual_rate)
+ 				set_preview_rate(dev, opener->half_rate);
+@@ -2195,6 +2305,9 @@
+ 			struct v4l2_fract tpf = dev->capture_param.timeperframe;
+
+ 			acquire_token(dev, opener, stream, token);
++			dev->on_demand = !dev->sustain_framerate &&
++				!dev->timeout_jiffies &&
++				output_subscribed_to_usage(dev->vdev, 0);
+ 			WRITE_ONCE(dev->dual_rate, tpf.numerator == 1 &&
+ 				   tpf.denominator == 60 &&
+ 				   output_subscribed_to_usage(dev->vdev, CLIENT_USAGE_F_60_30));
+@@ -2234,10 +2347,18 @@
+ 	case V4L2_BUF_TYPE_VIDEO_OUTPUT:
+ 		spin_lock_bh(&dev->lock);
+ 		if (opener->stream_token & token) {
++			/* A connected reader must not fall back to stale ring
++			 * entries while the producer is disconnected.
++			 */
++			if (!dev->mmap_capture)
++				dev->on_demand = false;
++			dev->pending_frame = 0;
++			dev->publishing = 0;
+ 			WRITE_ONCE(dev->dual_rate, false);
+ 			release_token(dev, opener, stream);
+ 		}
+ 		spin_unlock_bh(&dev->lock);
++		wake_up_all(&dev->read_event);
+ 		/* reset output queue */
+ 		if (dev->used_buffer_count > 0)
+ 			prepare_buffer_queue(dev, dev->used_buffer_count);
+@@ -2250,7 +2371,13 @@
+ 			release_token(dev, opener, stream);
+ 			client_usage_queue_event(dev->vdev);
+ 		}
++		if (has_output_token(dev->stream_tokens))
++			dev->on_demand = false;
++		dev->mmap_capture = false;
++		dev->capture_queued = 0;
++		dev->pending_frame = 0;
+ 		spin_unlock_bh(&dev->lock);
++		wake_up_all(&dev->read_event);
+ 		return 0;
+ 	default:
+ 		return -EINVAL;
+@@ -2275,6 +2402,7 @@
+ static void client_usage_queue_event(struct video_device *vdev)
+ {
+ 	struct v4l2_event ev;
++	struct v4l2_event_client_usage *usage = (void *)&ev.u;
+ 	struct v4l2_loopback_device *dev;
+
+ 	dev = container_of(vdev->v4l2_dev, struct v4l2_loopback_device,
+@@ -2282,8 +2410,9 @@
+
+ 	memset(&ev, 0, sizeof(ev));
+ 	ev.type = V4L2_EVENT_PRI_CLIENT_USAGE;
+-	((struct v4l2_event_client_usage *)&ev.u)->count =
+-		!has_capture_token(dev->stream_tokens);
++	usage->count = !has_capture_token(dev->stream_tokens);
++	if (!dev->sustain_framerate && !dev->timeout_jiffies)
++		usage->capabilities = CLIENT_USAGE_CAP_SAFE_OUTPUT;
+
+ 	v4l2_event_queue(vdev, &ev);
+ }
+@@ -2455,7 +2584,7 @@
+
+ 	switch (opener->format_token) {
+ 	case V4L2L_TOKEN_OUTPUT:
+-		if (opener->stream_token != 0 ||
++		if ((opener->stream_token != 0 && output_ready(dev)) ||
+ 		    opener->io_method == V4L2L_IO_NONE)
+ 			ret_mask |= POLLOUT | POLLWRNORM;
+ 		break;
+@@ -2580,11 +2709,12 @@
+ 	result = vidioc_reqbufs(file, fh, &reqbuf);
+ 	if (result < 0)
+ 		return result;
++	opener->io_method = V4L2L_IO_FILE;
+ 	result = vidioc_streamon(file, fh, type);
+-	if (result < 0)
++	if (result < 0) {
++		opener->io_method = V4L2L_IO_MMAP;
+ 		return result;
+-
+-	opener->io_method = V4L2L_IO_FILE;
++	}
+ 	return 0;
+ }
+
+@@ -2648,13 +2778,26 @@
+ 		mutex_unlock(&dev->image_mutex);
+ 		return -EINVAL;
+ 	}
+-	index = v4l2l_mod64(dev->write_position, dev->used_buffer_count);
++	spin_lock_bh(&dev->lock);
++	if (dev->on_demand)
++		index = reserve_slot(dev);
++	else
++		index = v4l2l_mod64(dev->write_position, dev->used_buffer_count);
++	spin_unlock_bh(&dev->lock);
++	if (index < 0) {
++		/* A live source drops input while the reader holds every slot. */
++		mutex_unlock(&dev->image_mutex);
++		return count;
++	}
+ 	get_buffer(&dev->buffers[index]);
+ 	mutex_unlock(&dev->image_mutex);
+
+ 	b = &dev->buffers[index].buffer;
+ 	if (copy_from_user((void *)(dev->image + b->m.offset), (void *)buf,
+ 			   count)) {
++		spin_lock_bh(&dev->lock);
++		dev->publishing &= ~BIT(index);
++		spin_unlock_bh(&dev->lock);
+ 		printk(KERN_ERR
+ 		       "v4l2-loopback write() failed copy_from_user()\n");
+ 		put_buffer(&dev->buffers[index]);

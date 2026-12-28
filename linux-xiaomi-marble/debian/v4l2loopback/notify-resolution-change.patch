@@ -1,0 +1,51 @@
+Description: Report committed resolution changes to subscribed V4L2 clients
+ Notify input zero only after S_FMT has successfully acquired the format.
+ Keep failed, coerced and repeated requests and TRY_FMT probes silent.
+Origin: other, local marble kernel packaging for v4l2loopback 0.15.4-2
+Forwarded: no
+
+--- a/v4l2loopback.c
++++ b/v4l2loopback.c
+@@ -1142,6 +1142,7 @@
+ 			    V4L2L_TOKEN_TIMEOUT :
+ 			    token_from_type(f->type);
+ 	int changed, result;
++	bool resized;
+ 	char buf[5];
+
+ 	result = vidioc_try_fmt_vid(file, fh, f);
+@@ -1179,6 +1180,8 @@
+ 		if (result < 0)
+ 			goto exit_s_fmt_free;
+ 	}
++	resized = dev->pix_format.width != f->fmt.pix.width ||
++		  dev->pix_format.height != f->fmt.pix.height;
+ 	if (changed) {
+ 		dev->pix_format = f->fmt.pix;
+ 		dev->pix_format_has_valid_sizeimage =
+@@ -1187,6 +1190,14 @@
+ 	acquire_token(dev, opener, format, token);
+ 	if (opener->io_method == V4L2L_IO_TIMEOUT)
+ 		dev->timeout_image_io = 0;
++	if (resized) {
++		const struct v4l2_event event = {
++			.type = V4L2_EVENT_SOURCE_CHANGE,
++			.u.src_change.changes = V4L2_EVENT_SRC_CH_RESOLUTION,
++		};
++
++		v4l2_event_queue(dev->vdev, &event);
++	}
+ 	goto exit_s_fmt_unlock;
+ exit_s_fmt_free:
+ 	free_buffers(dev);
+@@ -2311,6 +2322,10 @@
+ 				  const struct v4l2_event_subscription *sub)
+ {
+ 	switch (sub->type) {
++	case V4L2_EVENT_SOURCE_CHANGE:
++		if (sub->id)
++			return -EINVAL;
++		return v4l2_src_change_event_subscribe(fh, sub);
+ 	case V4L2_EVENT_CTRL:
+ 		return v4l2_ctrl_subscribe_event(fh, sub);
+ 	case V4L2_EVENT_PRI_CLIENT_USAGE:

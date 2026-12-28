@@ -1,3 +1,12 @@
+linux-xiaomi-marble (7.3.9+marble7) unstable; urgency=medium
+
+  * Report resolution changes to V4L2 subscribers after a successful
+    format change on a loopback camera.
+  * Protect frames held by capture clients across on-demand producer
+    restarts and advertise safe mapped output to the camera bridge.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Mon, 28 Dec 2026 14:11:00 +0800
+
 linux-xiaomi-marble (7.3.9+marble6) unstable; urgency=medium
 
   * Include the OV64B40 1920x1080 60 fps mode from marble-7.3.
