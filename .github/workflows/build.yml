@@ -143,7 +143,7 @@ jobs:
             protobuf-compiler protobuf-c-compiler \
             libgudev-1.0-dev libpolkit-gobject-1-dev \
             libgusb-dev libpixman-1-dev libssl-dev gir1.2-glib-2.0-dev \
-            libappstream-dev libasound2-dev libpulse-dev \
+            libappstream-dev libasound2-dev libpulse-dev libpipewire-0.3-dev \
             libqrtr-glib-dev libsystemd-dev libgirepository1.0-dev \
             gtk-doc-tools gi-docgen help2man valac xsltproc systemd-dev \
             bash-completion gettext libdbus-1-dev dbus polkitd \
