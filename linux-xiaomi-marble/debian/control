@@ -12,7 +12,10 @@ Build-Depends:
  flex,
  libssl-dev,
  libelf-dev,
- pahole (>= 1.22),
+ pahole (>= 1.24),
+ rustc (>= 1.85.0),
+ rust-src (>= 1.85.0),
+ bindgen (>= 0.71.1),
  zstd,
  rsync,
  cpio,
@@ -30,12 +33,12 @@ Architecture: arm64
 Depends: ${misc:Depends}, kmod, linux-base
 Recommends: firmware-xiaomi-marble
 Description: Linux kernel for Xiaomi Redmi Note 12 Turbo (marble)
- Mainline Linux 7.3.9 kernel with the marble (Poco F5 / Redmi Note 12 Turbo,
+ Mainline Linux 7.4 kernel with the marble (Poco F5 / Redmi Note 12 Turbo,
  SM7475), based on iLtanaka's device enablement. LazyBonesLZY ported the
  front and macro cameras, including Shandorman's S5K3P9 driver. The OV64B40
  main camera driver and board wiring come from dianqk.
  .
- Built with LLVM/ThinLTO and ccache. Ships the uncompressed kernel Image
+ Built with LLVM, Rust Binder and BTF. Ships the uncompressed kernel Image
  (as vmlinuz-<ver>), the device tree, and kernel modules including
  v4l2loopback for V4L2 camera applications. No initramfs is generated
  (no-initramfs direct boot, the path verified by the
@@ -45,5 +48,4 @@ Description: Linux kernel for Xiaomi Redmi Note 12 Turbo (marble)
  upgrades; an upgrade with no boot entry fails before the kernel and DTB are
  replaced.
  .
- The build applies the kernel's sm7475.config to arm64 defconfig, then
- merges the Marble and Debian additions from extra-kernel.config.
+ The build applies the kernel's sm7475.config to arm64 defconfig.

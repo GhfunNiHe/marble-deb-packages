@@ -1,17 +1,25 @@
 #!/usr/bin/make -f
 
-KERNEL_VER = 7.3.9
+include /usr/share/dpkg/pkg-info.mk
+
+ifndef KBUILD_BUILD_TIMESTAMP
+export KBUILD_BUILD_TIMESTAMP := $(shell LC_ALL=C date -u -d @$(SOURCE_DATE_EPOCH))
+endif
+export KBUILD_BUILD_VERSION ?= 1
+export KBUILD_BUILD_USER ?= Debian
+export KBUILD_BUILD_HOST ?= marble
+
 KERNEL_ARCH = arm64
 SOC = sm8475
 PKG = linux-xiaomi-marble
-# Keep local and CI builds on the same arm64 tuning and ThinLTO parallelism.
+# Keep local and CI builds on the same arm64 tuning and linker parallelism.
 # Each value remains overridable for builders with a different CPU budget.
 KERNEL_JOBS ?= $(shell nproc)
 KERNEL_KCFLAGS ?= -mtune=cortex-x2
-KERNEL_LD ?= ld.lld --threads=$(KERNEL_JOBS) --thinlto-jobs=$(KERNEL_JOBS)
-# Apply the Debian and board-specific additions after the kernel's SM7475 fragment.
-EXTRA_CONFIG = extra-kernel.config
+KERNEL_LD ?= ld.lld --threads=$(KERNEL_JOBS)
 DTB_NAME = sm8475-xiaomi-marble
+# A local build can use an extracted v4l2loopback-source package.
+V4L2LOOPBACK_PREFIX ?= /usr
 LOOPBACK_BUILD = $(CURDIR)/debian/build-v4l2loopback
 MODULE_STAGE = $(CURDIR)/debian/$(PKG)/usr
 
@@ -41,32 +49,33 @@ override_dh_auto_build:
 		LOCALVERSION_FULL="-$(SOC)-g$$COMMIT_HASH"; \
 		echo "$$LOCALVERSION_FULL" > .lkv_suffix; \
 	\
-	export CCACHE_DIR="$${CCACHE_DIR:-$$HOME/.ccache}"; \
-	export CCACHE_MAXSIZE="$${CCACHE_MAXSIZE:-10G}"; \
 	export CCACHE_SLOPPINESS="file_macro,locale,time_macros"; \
 	export CCACHE_NOHASHDIR="true"; \
 	echo "Kernel build parameters: jobs=$(KERNEL_JOBS) KCFLAGS=$(KERNEL_KCFLAGS) LD=$(KERNEL_LD)"; \
 	\
 	make ARCH=$(KERNEL_ARCH) CC="ccache clang" LD="$(KERNEL_LD)" LLVM=1 \
 		KCFLAGS="$(KERNEL_KCFLAGS)" \
-		LOCALVERSION="$$LOCALVERSION_FULL" defconfig sm7475.config; \
-	sh scripts/kconfig/merge_config.sh -m .config $(EXTRA_CONFIG); \
-	\
-	make ARCH=$(KERNEL_ARCH) CC="ccache clang" LD="$(KERNEL_LD)" LLVM=1 \
-		KCFLAGS="$(KERNEL_KCFLAGS)" \
-		LOCALVERSION="$$LOCALVERSION_FULL" olddefconfig; \
+		LOCALVERSION="$$LOCALVERSION_FULL" rustavailable defconfig sm7475.config; \
+	for option in RUST ANDROID_BINDER_IPC_RUST DEBUG_INFO_BTF LTO_NONE; do \
+		grep -qx "CONFIG_$$option=y" .config || { \
+			echo "Missing CONFIG_$$option. Check Rust, pahole and sm7475.config." >&2; \
+			exit 1; \
+		}; \
+	done; \
 	make ARCH=$(KERNEL_ARCH) CC="ccache clang" LD="$(KERNEL_LD)" LLVM=1 \
 		KCFLAGS="$(KERNEL_KCFLAGS)" \
 		LOCALVERSION="$$LOCALVERSION_FULL" -j$(KERNEL_JOBS) \
 		Image modules qcom/$(DTB_NAME).dtb
 	mkdir -p "$(LOOPBACK_BUILD)"
-	tar -xf /usr/src/v4l2loopback.tar.bz2 -C "$(LOOPBACK_BUILD)" --strip-components=2 \
+	tar -xf "$(V4L2LOOPBACK_PREFIX)/src/v4l2loopback.tar.bz2" -C "$(LOOPBACK_BUILD)" --strip-components=2 \
 		modules/v4l2loopback/Kbuild modules/v4l2loopback/v4l2loopback.c \
 		modules/v4l2loopback/v4l2loopback.h modules/v4l2loopback/v4l2loopback_formats.h
 	patch --batch --fuzz=0 -p1 -d "$(LOOPBACK_BUILD)" < debian/v4l2loopback/start-capture-at-next-frame.patch
 	patch --batch --fuzz=0 -p1 -d "$(LOOPBACK_BUILD)" < debian/v4l2loopback/negotiate-preview-rates.patch
 	patch --batch --fuzz=0 -p1 -d "$(LOOPBACK_BUILD)" < debian/v4l2loopback/notify-resolution-change.patch
 	patch --batch --fuzz=0 -p1 -d "$(LOOPBACK_BUILD)" < debian/v4l2loopback/protect-capture-buffers.patch
+	patch --batch --fuzz=0 -p1 -d "$(LOOPBACK_BUILD)" < debian/v4l2loopback/negotiate-capture-sizes.patch
+	patch --batch --fuzz=0 -p1 -d "$(LOOPBACK_BUILD)" < debian/v4l2loopback/front-preview-rates.patch
 	$(MAKE) ARCH=$(KERNEL_ARCH) CC="ccache clang" LD="$(KERNEL_LD)" LLVM=1 \
 		KCFLAGS="$(KERNEL_KCFLAGS)" \
 		LOCALVERSION="$$(cat .lkv_suffix)" M="$(LOOPBACK_BUILD)" modules
@@ -99,7 +108,7 @@ override_dh_auto_install:
 		debian/$(PKG)/usr/share/$(PKG)/kernel.release; \
 	install -Dm644 .config debian/$(PKG)/boot/config-$$KREL; \
 	ln -sf /boot/config-$$KREL debian/$(PKG)/usr/share/$(PKG)/config-$$KREL
-	install -Dm644 /usr/share/doc/v4l2loopback-source/copyright \
+	install -Dm644 "$(V4L2LOOPBACK_PREFIX)/share/doc/v4l2loopback-source/copyright" \
 		debian/$(PKG)/usr/share/doc/$(PKG)/v4l2loopback.copyright
 
 # Kbuild strips module debug sections before compression during modules_install.

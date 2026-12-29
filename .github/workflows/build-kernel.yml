@@ -25,12 +25,12 @@ on:
       kernel_src_ref:
         description: 'linux-marble 的分支/tag/提交'
         type: string
-        default: 'marble-7.3'
+        default: 'marble-7.4'
 
 # Source parameters: repo URL and ref (branch, tag or commit), empty ref keeps the default.
 env:
   SRC_KERNEL_REPO: ${{ inputs.kernel_src_repo || 'https://github.com/GhfunNiHe/linux-marble' }}
-  SRC_KERNEL_REF: ${{ inputs.kernel_src_ref || 'marble-7.3' }}
+  SRC_KERNEL_REF: ${{ inputs.kernel_src_ref || 'marble-7.4' }}
 
 # Kernel rebuilds supersede each other; never queue them up.
 concurrency:
@@ -46,8 +46,7 @@ jobs:
       image: debian:trixie
     env:
       DEB_BUILD_OPTIONS: nocheck
-      # debian/rules would default to 10G, which is GitHub's entire
-      # per-repository cache budget: one kernel cache would evict everything.
+      # Leave room for other workflows in the repository cache.
       CCACHE_MAXSIZE: 4G
 
     steps:
@@ -58,28 +57,26 @@ jobs:
             build-essential debhelper fakeroot dpkg-dev ccache git ca-certificates wget \
             bc bison flex libssl-dev libelf-dev pahole \
             rsync cpio kmod python3 zstd xz-utils lz4 \
-            clang lld llvm
+            clang lld llvm rustc rust-src bindgen
 
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Setup work dirs
+        id: dirs
         run: |
           mkdir -p "$RUNNER_TEMP/build" "$GITHUB_WORKSPACE/out"
-          # debian/rules uses ${CCACHE_DIR:-$HOME/.ccache}; pin it here so the
-          # kernel cache is the directory the cache steps below handle.
-          mkdir -p "$HOME/.ccache"
-          echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
+          cache_dir=$(ccache --get-config cache_dir)
+          mkdir -p "$cache_dir"
+          echo "cache_dir=$cache_dir" >> "$GITHUB_OUTPUT"
 
-      # ccache: same pool as build.yml, so a warm kernel is shared.
-      #
       # Separate save step: the combined action saves in a post-if success() step, so a failed build would drop the cache.
       #
       # Keys carry github.run_id: a cache entry can never be overwritten.
       - name: Restore ccache
         uses: actions/cache/restore@v6
         with:
-          path: ~/.ccache
+          path: ${{ steps.dirs.outputs.cache_dir }}
           key: ccache-marble-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
           restore-keys: |
             ccache-marble-${{ runner.os }}-${{ runner.arch }}-
@@ -102,13 +99,11 @@ jobs:
           commit=$(git --git-dir="$objects" rev-parse 'FETCH_HEAD^{commit}')
           git --git-dir="$objects" --work-tree="$src" checkout -q "$commit" -- .
           cp -a linux-xiaomi-marble/debian "$src/debian"
-          cp linux-xiaomi-marble/extra-kernel.config "$src/"
           echo "KSRC=$src" >> "$GITHUB_ENV"
           printf 'KERNEL_COMMIT_HASH=%.7s\n' "$commit" >> "$GITHUB_ENV"
 
       - name: Build kernel
         run: |
-          mkdir -p ~/.ccache
           cd "$KSRC"
           dpkg-buildpackage -b -us -uc
           echo "=== ccache stats ==="
@@ -135,10 +130,10 @@ jobs:
 
       # Cache compiler output even after a failed build.
       - name: Save ccache
-        if: always()
+        if: always() && steps.dirs.outcome == 'success'
         uses: actions/cache/save@v6
         with:
-          path: ~/.ccache
+          path: ${{ steps.dirs.outputs.cache_dir }}
           key: ccache-marble-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
 
   # Rolling apt archive

@@ -1,0 +1,247 @@
+Description: Support four capture sizes with 30/45 or 30/60 fps
+ The front camera offers 45 fps for UHD and 60 fps at a smaller crop.
+ Keep the original three-slot producer ioctl. Copy only the supplied
+ slots and select the nearest available rate for the current format.
+ Apply after negotiate-capture-sizes.patch.
+Origin: other, local Marble packaging for v4l2loopback 0.15.4-2
+Forwarded: no
+
+--- a/v4l2loopback.c
++++ b/v4l2loopback.c
+@@ -340,9 +340,12 @@
+ 
+ struct preview_modes {
+ 	__u32 count;
+-	struct preview_mode modes[3];
++	struct preview_mode modes[4];
+ };
+ 
++/* The original producer ioctl passes only the first three slots. */
++#define SET_PREVIEW_MODES_3 _IOC(_IOC_WRITE, 'V', BASE_VIDIOC_PRIVATE, \
++				 offsetof(struct preview_modes, modes[3]))
+ #define SET_PREVIEW_MODES _IOW('V', BASE_VIDIOC_PRIVATE, struct preview_modes)
+ 
+ struct v4l2_loopback_device {
+@@ -364,7 +367,7 @@
+ 	bool pix_format_has_valid_sizeimage;
+ 	struct v4l2_captureparm capture_param;
+ 	struct preview_modes previews;
+-	bool dual_rate; /* active producer offers both 60 and 30 fps */
++	u32 fast_fps; /* Higher rate alongside 30 fps, or zero for a fixed rate */
+ 	unsigned long frame_jiffies;
+ 
+ 	/* ctrls */
+@@ -437,7 +440,7 @@
+ 			   * REQBUFS */
+ 	u32 stream_token; /* token (if any) for type used in call to STREAMON */
+ 	struct v4l2_frmsize_discrete preview;
+-	bool half_rate; /* reader's selection survives buffer probes and pauses */
++	bool low_rate; /* reader's selection survives buffer probes and pauses */
+ 	u32 buffer_count; /* number of buffers (if any) that opener acquired via
+ 			   * REQBUFS */
+ 	s64 read_position; /* sequence number of the next 'captured' frame */
+@@ -994,7 +997,7 @@
+ 
+ 	spin_lock_bh(&dev->lock);
+ 	preview_format(&dev->pix_format, m);
+-	dev->dual_rate = m->max_fps == 60;
++	dev->fast_fps = m->max_fps > 30 ? m->max_fps : 0;
+ 	set_timeperframe(dev, &tpf);
+ 	spin_unlock_bh(&dev->lock);
+ }
+@@ -1009,11 +1012,12 @@
+ 	u32 capacity = 0;
+ 	unsigned int i, j;
+ 
+-	if (cmd != SET_PREVIEW_MODES)
++	if (cmd != SET_PREVIEW_MODES && cmd != SET_PREVIEW_MODES_3)
+ 		return -ENOTTY;
+ 	if (!valid_prio)
+ 		return -EBUSY;
+-	if (!list->count || list->count > ARRAY_SIZE(list->modes))
++	if (!list->count || list->count > ARRAY_SIZE(list->modes) ||
++	    (cmd == SET_PREVIEW_MODES_3 && list->count > 3))
+ 		return -EINVAL;
+ 
+ 	guard(mutex)(&dev->image_mutex);
+@@ -1030,7 +1034,8 @@
+ 
+ 		if (m->width < dev->min_width || m->width > dev->max_width ||
+ 		    m->height < dev->min_height || m->height > dev->max_height ||
+-		    (m->width & 1) || (m->max_fps != 30 && m->max_fps != 60))
++		    (m->width & 1) ||
++		    (m->max_fps != 30 && m->max_fps != 45 && m->max_fps != 60))
+ 			return -EINVAL;
+ 		for (j = 0; j < i; j++)
+ 			if (m->width == list->modes[j].width &&
+@@ -1063,7 +1068,7 @@
+ 		init_buffers(dev, dev->pix_format.sizeimage, capacity);
+ 	}
+ 	spin_lock_bh(&dev->lock);
+-	dev->previews = *list;
++	memcpy(&dev->previews, list, _IOC_SIZE(cmd));
+ 	spin_unlock_bh(&dev->lock);
+ 	select_preview(dev, selected);
+ 	return 0;
+@@ -1162,15 +1167,15 @@
+ 	return 0;
+ }
+ 
+-static struct v4l2_fract preview_interval(bool half_rate)
++static struct v4l2_fract preview_interval(u32 fast_fps, bool low_rate)
+ {
+-	return (struct v4l2_fract){ 1, half_rate ? 30 : 60 };
++	return (struct v4l2_fract){ 1, low_rate ? 30 : fast_fps };
+ }
+ 
+ /* Commit a reader's selection only once it owns the stream token. */
+-static void set_preview_rate(struct v4l2_loopback_device *dev, bool half_rate)
++static void set_preview_rate(struct v4l2_loopback_device *dev, bool low_rate)
+ {
+-	struct v4l2_fract tpf = preview_interval(half_rate);
++	struct v4l2_fract tpf = preview_interval(dev->fast_fps, low_rate);
+ 
+ 	set_timeperframe(dev, &tpf);
+ }
+@@ -1189,17 +1194,17 @@
+ 		const struct preview_mode *m = find_preview(dev, argp->width, argp->height);
+ 
+ 		if (!m || argp->pixel_format != V4L2_PIX_FMT_YUYV ||
+-		    argp->index > (m->max_fps == 60 ? 1 : 0))
++		    argp->index > (m->max_fps > 30 ? 1 : 0))
+ 			return -EINVAL;
+ 		argp->type = V4L2_FRMIVAL_TYPE_DISCRETE;
+-		argp->discrete = preview_interval(m->max_fps == 30 || argp->index);
++		argp->discrete = preview_interval(m->max_fps, argp->index);
+ 		return 0;
+ 	}
+ 
+ 	if (dev->keep_format || has_other_owners(opener, dev)) {
+-		bool dual_rate = READ_ONCE(dev->dual_rate);
++		u32 fast_fps = READ_ONCE(dev->fast_fps);
+ 
+-		if (argp->index > (dual_rate ? 1 : 0))
++		if (argp->index > (fast_fps ? 1 : 0))
+ 			return -EINVAL;
+ 		if (argp->width != dev->pix_format.width ||
+ 		    argp->height != dev->pix_format.height ||
+@@ -1207,7 +1212,7 @@
+ 			return -EINVAL;
+ 
+ 		argp->type = V4L2_FRMIVAL_TYPE_DISCRETE;
+-		argp->discrete = dual_rate ? preview_interval(argp->index == 1) :
++		argp->discrete = fast_fps ? preview_interval(fast_fps, argp->index) :
+ 					     dev->capture_param.timeperframe;
+ 	} else {
+ 		if (argp->index || argp->width < dev->min_width ||
+@@ -1503,8 +1508,8 @@
+ 		return -EINVAL;
+ 	spin_lock_bh(&dev->lock);
+ 	parm->parm.capture = dev->capture_param;
+-	if (dev->dual_rate && parm->type == V4L2_BUF_TYPE_VIDEO_CAPTURE)
+-		parm->parm.capture.timeperframe = preview_interval(opener->half_rate);
++	if (dev->fast_fps && parm->type == V4L2_BUF_TYPE_VIDEO_CAPTURE)
++		parm->parm.capture.timeperframe = preview_interval(dev->fast_fps, opener->low_rate);
+ 	spin_unlock_bh(&dev->lock);
+ 	return 0;
+ }
+@@ -1526,20 +1531,20 @@
+ 		return -EINVAL;
+ 
+ 	spin_lock_bh(&dev->lock);
+-	if (dev->dual_rate && parm->type == V4L2_BUF_TYPE_VIDEO_CAPTURE) {
++	if (dev->fast_fps && parm->type == V4L2_BUF_TYPE_VIDEO_CAPTURE) {
+ 		struct v4l2_fract tpf = parm->parm.capture.timeperframe;
+-		bool previous = opener->half_rate;
++		bool previous = opener->low_rate;
+ 
+-		/* Pick the nearest fps, preferring 60 for ties and reset (0/0). */
+-		opener->half_rate = tpf.denominator &&
+-			tpf.denominator < 45ULL * tpf.numerator;
++		/* Choose the higher rate for ties or a reset (0/0). */
++		opener->low_rate = tpf.denominator &&
++			2ULL * tpf.denominator < (dev->fast_fps + 30ULL) * tpf.numerator;
+ 		if (has_capture_token(opener->stream_token) &&
+-		    previous != opener->half_rate) {
+-			set_preview_rate(dev, opener->half_rate);
++		    previous != opener->low_rate) {
++			set_preview_rate(dev, opener->low_rate);
+ 			client_usage_queue_event(dev->vdev);
+ 		}
+ 		parm->parm.capture = dev->capture_param;
+-		parm->parm.capture.timeperframe = preview_interval(opener->half_rate);
++		parm->parm.capture.timeperframe = preview_interval(dev->fast_fps, opener->low_rate);
+ 		spin_unlock_bh(&dev->lock);
+ 		return 0;
+ 	}
+@@ -1555,7 +1560,7 @@
+ 		set_timeperframe(dev, &parm->parm.capture.timeperframe);
+ 		break;
+ 	case V4L2_BUF_TYPE_VIDEO_OUTPUT:
+-		if (!dev->dual_rate)
++		if (!dev->fast_fps)
+ 			set_timeperframe(dev, &parm->parm.output.timeperframe);
+ 		break;
+ 	default:
+@@ -1970,7 +1975,7 @@
+ 		if (dev->previews.count && has_output_token(opener->format_token)) {
+ 			spin_lock_bh(&dev->lock);
+ 			dev->previews.count = 0;
+-			dev->dual_rate = false;
++			dev->fast_fps = 0;
+ 			spin_unlock_bh(&dev->lock);
+ 		}
+ 		if (opener->format_token)
+@@ -2475,7 +2480,7 @@
+ 		struct v4l2_loopback_opener *reader = fh_to_opener(fh);
+ 
+ 		if (has_capture_token(reader->stream_token)) {
+-			set_preview_rate(dev, reader->half_rate);
++			set_preview_rate(dev, reader->low_rate);
+ 			break;
+ 		}
+ 	}
+@@ -2515,8 +2520,8 @@
+ 			dev->mmap_capture = opener->io_method == V4L2L_IO_MMAP;
+ 			dev->pending_frame = 0;
+ 			acquire_token(dev, opener, stream, token);
+-			if (dev->dual_rate)
+-				set_preview_rate(dev, opener->half_rate);
++			if (dev->fast_fps)
++				set_preview_rate(dev, opener->low_rate);
+ 			client_usage_queue_event(dev->vdev);
+ 		}
+ 		spin_unlock_bh(&dev->lock);
+@@ -2534,11 +2539,11 @@
+ 				bool dual = tpf.numerator == 1 && tpf.denominator == 60 &&
+ 					output_subscribed_to_usage(dev->vdev, CLIENT_USAGE_F_60_30);
+ 
+-				WRITE_ONCE(dev->dual_rate, dual);
++				WRITE_ONCE(dev->fast_fps, dual ? 60 : 0);
+ 			}
+-			if (dev->previews.count && !dev->dual_rate)
++			if (dev->previews.count && !dev->fast_fps)
+ 				client_usage_queue_event(dev->vdev);
+-			if (dev->dual_rate && !has_capture_token(dev->stream_tokens))
++			if (dev->fast_fps && !has_capture_token(dev->stream_tokens))
+ 				restore_reader_rate(dev);
+ 		}
+ 		spin_unlock_bh(&dev->lock);
+@@ -2582,7 +2587,7 @@
+ 			dev->pending_frame = 0;
+ 			dev->publishing = 0;
+ 			if (!dev->previews.count)
+-				WRITE_ONCE(dev->dual_rate, false);
++				WRITE_ONCE(dev->fast_fps, 0);
+ 			release_token(dev, opener, stream);
+ 		}
+ 		spin_unlock_bh(&dev->lock);
+@@ -2594,7 +2599,7 @@
+ 	case V4L2_BUF_TYPE_VIDEO_CAPTURE:
+ 		spin_lock_bh(&dev->lock);
+ 		if (opener->stream_token & token) {
+-			if (dev->dual_rate)
++			if (dev->fast_fps)
+ 				set_preview_rate(dev, false);
+ 			release_token(dev, opener, stream);
+ 			client_usage_queue_event(dev->vdev);

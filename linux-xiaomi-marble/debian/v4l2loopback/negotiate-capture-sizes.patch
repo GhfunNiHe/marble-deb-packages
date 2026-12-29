@@ -1,0 +1,467 @@
+Description: Negotiate on-demand YUYV sizes and rates on a single node
+ A producer registers its supported sizes after S_FMT and before REQBUFS.
+ It maps the largest frame once. Readers use standard capture ioctls and
+ see the negotiated payload length. Carry the active dimensions and fps
+ in CLIENT_USAGE so a producer can switch pipelines without replacing the
+ node. Restore the first size when a reader releases the capture queue.
+ Apply after protect-capture-buffers.patch.
+Origin: other, local Marble packaging for v4l2loopback 0.15.4-2
+Forwarded: no
+
+diff --git a/v4l2loopback.c b/v4l2loopback.c
+--- a/v4l2loopback.c
++++ b/v4l2loopback.c
+@@ -331,6 +331,20 @@
+ 	atomic_t use_count;
+ };
+ 
++/* A producer may offer a fixed list of packed YUYV capture formats.
++ * Readers use only the standard V4L2 size and interval ioctls.
++ */
++struct preview_mode {
++	__u32 width, height, max_fps;
++};
++
++struct preview_modes {
++	__u32 count;
++	struct preview_mode modes[3];
++};
++
++#define SET_PREVIEW_MODES _IOW('V', BASE_VIDIOC_PRIVATE, struct preview_modes)
++
+ struct v4l2_loopback_device {
+ 	struct v4l2_device v4l2_dev;
+ 	struct v4l2_ctrl_handler ctrl_handler;
+@@ -349,6 +363,7 @@
+ 	struct v4l2_pix_format pix_format;
+ 	bool pix_format_has_valid_sizeimage;
+ 	struct v4l2_captureparm capture_param;
++	struct preview_modes previews;
+ 	bool dual_rate; /* active producer offers both 60 and 30 fps */
+ 	unsigned long frame_jiffies;
+ 
+@@ -421,6 +436,7 @@
+ 	u32 format_token; /* token (if any) for type used in call to S_FMT or
+ 			   * REQBUFS */
+ 	u32 stream_token; /* token (if any) for type used in call to STREAMON */
++	struct v4l2_frmsize_discrete preview;
+ 	bool half_rate; /* reader's selection survives buffer probes and pauses */
+ 	u32 buffer_count; /* number of buffers (if any) that opener acquired via
+ 			   * REQBUFS */
+@@ -838,6 +854,7 @@
+ struct v4l2_event_client_usage {
+ 	__u32 count;
+ 	__u32 capabilities;
++	__u32 width, height, fps;
+ };
+ 
+ /* global module data */
+@@ -948,11 +965,128 @@
+ 	return 0;
+ }
+ 
++/* image_mutex serializes the mode list with format and queue ownership. */
++static const struct preview_mode *find_preview(struct v4l2_loopback_device *dev,
++					       u32 width, u32 height)
++{
++	unsigned int i;
++
++	for (i = 0; i < dev->previews.count; i++) {
++		const struct preview_mode *m = &dev->previews.modes[i];
++
++		if (m->width == width && m->height == height)
++			return m;
++	}
++	return NULL;
++}
++
++static void preview_format(struct v4l2_pix_format *pix, const struct preview_mode *m)
++{
++	pix->width = m->width;
++	pix->height = m->height;
++	pix->bytesperline = 2 * m->width;
++	pix->sizeimage = pix->bytesperline * m->height;
++}
++
++static void select_preview(struct v4l2_loopback_device *dev, const struct preview_mode *m)
++{
++	struct v4l2_fract tpf = { 1, m->max_fps };
++
++	spin_lock_bh(&dev->lock);
++	preview_format(&dev->pix_format, m);
++	dev->dual_rate = m->max_fps == 60;
++	set_timeperframe(dev, &tpf);
++	spin_unlock_bh(&dev->lock);
++}
++
++static long set_preview_modes(struct file *file, void *fh, bool valid_prio,
++			      unsigned int cmd, void *arg)
++{
++	struct v4l2_loopback_device *dev = v4l2loopback_getdevice(file);
++	struct v4l2_loopback_opener *opener = v4l2l_f_to_opener(file, fh);
++	const struct preview_modes *list = arg;
++	const struct preview_mode *selected = NULL;
++	u32 capacity = 0;
++	unsigned int i, j;
++
++	if (cmd != SET_PREVIEW_MODES)
++		return -ENOTTY;
++	if (!valid_prio)
++		return -EBUSY;
++	if (!list->count || list->count > ARRAY_SIZE(list->modes))
++		return -EINVAL;
++
++	guard(mutex)(&dev->image_mutex);
++	if (!has_output_token(opener->format_token) || opener->buffer_count ||
++	    dev->previews.count || dev->keep_format || dev->sustain_framerate ||
++	    dev->timeout_jiffies || dev->timeout_image_io || dev->timeout_image)
++		return -EBUSY;
++	if (dev->pix_format.pixelformat != V4L2_PIX_FMT_YUYV)
++		return -EINVAL;
++
++	for (i = 0; i < list->count; i++) {
++		const struct preview_mode *m = &list->modes[i];
++		u64 bytes;
++
++		if (m->width < dev->min_width || m->width > dev->max_width ||
++		    m->height < dev->min_height || m->height > dev->max_height ||
++		    (m->width & 1) || (m->max_fps != 30 && m->max_fps != 60))
++			return -EINVAL;
++		for (j = 0; j < i; j++)
++			if (m->width == list->modes[j].width &&
++			    m->height == list->modes[j].height)
++				return -EINVAL;
++		bytes = PAGE_ALIGN(2ULL * m->width * m->height);
++		if (bytes > U32_MAX / MAX_BUFFERS)
++			return -EINVAL;
++		capacity = max_t(u32, capacity, bytes);
++		if (m->width == dev->pix_format.width && m->height == dev->pix_format.height)
++			selected = m;
++	}
++	if (!selected)
++		return -EINVAL;
++
++	/* The producer maps once. Never move pages behind an existing reader. */
++	if (has_other_owners(opener, dev) || any_mapped_buffer(dev)) {
++		if (capacity > dev->buffer_size)
++			return -EBUSY;
++	} else {
++		unsigned long size = (unsigned long)capacity * dev->buffer_count;
++		u8 *image = vzalloc(size);
++
++		if (!image)
++			return -ENOMEM;
++		vfree(dev->image);
++		dev->image = image;
++		dev->image_size = size;
++		dev->buffer_size = capacity;
++		init_buffers(dev, dev->pix_format.sizeimage, capacity);
++	}
++	spin_lock_bh(&dev->lock);
++	dev->previews = *list;
++	spin_unlock_bh(&dev->lock);
++	select_preview(dev, selected);
++	return 0;
++}
++
+ static int vidioc_enum_framesizes(struct file *file, void *fh,
+ 				  struct v4l2_frmsizeenum *argp)
+ {
+ 	struct v4l2_loopback_device *dev = v4l2loopback_getdevice(file);
+ 	struct v4l2_loopback_opener *opener = v4l2l_f_to_opener(file, fh);
++
++	guard(mutex)(&dev->image_mutex);
++	if (dev->previews.count) {
++		const struct preview_mode *m;
++
++		if (argp->index >= dev->previews.count || argp->pixel_format != V4L2_PIX_FMT_YUYV)
++			return -EINVAL;
++		m = &dev->previews.modes[argp->index];
++		argp->type = V4L2_FRMSIZE_TYPE_DISCRETE;
++		argp->discrete.width = m->width;
++		argp->discrete.height = m->height;
++		return 0;
++	}
+ 
+ 	/* there can be only one... */
+ 	if (argp->index)
+@@ -1050,6 +1184,18 @@
+ 	struct v4l2_loopback_device *dev = v4l2loopback_getdevice(file);
+ 	struct v4l2_loopback_opener *opener = v4l2l_f_to_opener(file, fh);
+ 
++	guard(mutex)(&dev->image_mutex);
++	if (dev->previews.count) {
++		const struct preview_mode *m = find_preview(dev, argp->width, argp->height);
++
++		if (!m || argp->pixel_format != V4L2_PIX_FMT_YUYV ||
++		    argp->index > (m->max_fps == 60 ? 1 : 0))
++			return -EINVAL;
++		argp->type = V4L2_FRMIVAL_TYPE_DISCRETE;
++		argp->discrete = preview_interval(m->max_fps == 30 || argp->index);
++		return 0;
++	}
++
+ 	if (dev->keep_format || has_other_owners(opener, dev)) {
+ 		bool dual_rate = READ_ONCE(dev->dual_rate);
+ 
+@@ -1129,6 +1275,15 @@
+ 
+ 	if (check_buffer_capability(dev, opener, f->type) < 0)
+ 		return -EINVAL;
++	if (dev->previews.count && f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE) {
++		const struct preview_mode *m;
++
++		m = find_preview(dev, f->fmt.pix.width, f->fmt.pix.height);
++
++		f->fmt.pix = dev->pix_format;
++		preview_format(&f->fmt.pix, m ? m : &dev->previews.modes[0]);
++		return 0;
++	}
+ 	if (v4l2l_fill_format(f, dev->min_width, dev->max_width,
+ 			      dev->min_height, dev->max_height) != 0)
+ 		return -EINVAL;
+@@ -1157,10 +1312,6 @@
+ 	bool resized;
+ 	char buf[5];
+ 
+-	result = vidioc_try_fmt_vid(file, fh, f);
+-	if (result < 0)
+-		return result;
+-
+ 	if (opener->buffer_count > 0)
+ 		/* must free buffers before format can be set */
+ 		return -EBUSY;
+@@ -1169,6 +1320,24 @@
+ 	if (result < 0)
+ 		return result;
+ 
++	result = vidioc_try_fmt_vid(file, fh, f);
++	if (result < 0)
++		goto exit_s_fmt_unlock;
++	if (dev->previews.count) {
++		const struct v4l2_pix_format *pix = &f->fmt.pix;
++
++		if (token != V4L2L_TOKEN_CAPTURE || has_output_token(opener->format_token) ||
++		    (!has_capture_token(dev->format_tokens) &&
++		     !has_capture_token(opener->format_token))) {
++			result = -EBUSY;
++			goto exit_s_fmt_unlock;
++		}
++		opener->preview.width = pix->width;
++		opener->preview.height = pix->height;
++		select_preview(dev, find_preview(dev, pix->width, pix->height));
++		acquire_token(dev, opener, format, token);
++		goto exit_s_fmt_unlock;
++	}
+ 	if (opener->format_token)
+ 		release_token(dev, opener, format);
+ 	if (!(dev->format_tokens & token)) {
+@@ -1234,6 +1403,7 @@
+ 	struct v4l2_loopback_opener *opener = v4l2l_f_to_opener(file, fh);
+ 	if (check_buffer_capability(dev, opener, f->type) < 0)
+ 		return -EINVAL;
++	guard(mutex)(&dev->image_mutex);
+ 	f->fmt.pix = dev->pix_format;
+ 	return 0;
+ }
+@@ -1241,6 +1411,9 @@
+ static int vidioc_try_fmt_cap(struct file *file, void *fh,
+ 			      struct v4l2_format *f)
+ {
++	struct v4l2_loopback_device *dev = v4l2loopback_getdevice(file);
++
++	guard(mutex)(&dev->image_mutex);
+ 	return vidioc_try_fmt_vid(file, fh, f);
+ }
+ 
+@@ -1272,6 +1445,7 @@
+ 	 * CHECK whether this assumption is wrong,
+ 	 * or whether we have to always provide a valid format
+ 	 */
++	guard(mutex)(&dev->image_mutex);
+ 	f->fmt.pix = dev->pix_format;
+ 	return 0;
+ }
+@@ -1279,6 +1453,9 @@
+ static int vidioc_try_fmt_out(struct file *file, void *fh,
+ 			      struct v4l2_format *f)
+ {
++	struct v4l2_loopback_device *dev = v4l2loopback_getdevice(file);
++
++	guard(mutex)(&dev->image_mutex);
+ 	return vidioc_try_fmt_vid(file, fh, f);
+ }
+ 
+@@ -1367,6 +1544,12 @@
+ 		return 0;
+ 	}
+ 
++	if (dev->previews.count) {
++		/* A 30-only size has no other interval to negotiate. */
++		parm->parm.capture = dev->capture_param;
++		spin_unlock_bh(&dev->lock);
++		return 0;
++	}
+ 	switch (parm->type) {
+ 	case V4L2_BUF_TYPE_VIDEO_CAPTURE:
+ 		set_timeperframe(dev, &parm->parm.capture.timeperframe);
+@@ -1431,6 +1614,12 @@
+ 				 s64 val)
+ {
+ 	int result = 0;
++
++	/* The producer supplies frames only on demand, in the reader's size. */
++	if (val && READ_ONCE(dev->previews.count) &&
++	    (id == CID_KEEP_FORMAT || id == CID_SUSTAIN_FRAMERATE ||
++	     id == CID_TIMEOUT || id == CID_TIMEOUT_IMAGE_IO))
++		return -EBUSY;
+ 	switch (id) {
+ 	case CID_KEEP_FORMAT:
+ 		if (val < 0 || val > 1)
+@@ -1776,6 +1965,14 @@
+ 		opener->buffer_count = 0;
+ 		/* undocumented requirement - REQBUFS with count zero should
+ 		 * ALSO release lock on logical stream */
++		if (dev->previews.count && has_capture_token(opener->format_token))
++			select_preview(dev, &dev->previews.modes[0]);
++		if (dev->previews.count && has_output_token(opener->format_token)) {
++			spin_lock_bh(&dev->lock);
++			dev->previews.count = 0;
++			dev->dual_rate = false;
++			spin_unlock_bh(&dev->lock);
++		}
+ 		if (opener->format_token)
+ 			release_token(dev, opener, format);
+ 		if (has_no_owners(dev))
+@@ -1820,6 +2017,13 @@
+ 		if (result < 0)
+ 			goto exit_reqbufs_unlock;
+ 	}
++	/* A buffer probe can release the token between S_FMT and REQBUFS. */
++	if (dev->previews.count && token == V4L2L_TOKEN_CAPTURE) {
++		const struct preview_mode *m = find_preview(dev, opener->preview.width,
++							   opener->preview.height);
++
++		select_preview(dev, m ? m : &dev->previews.modes[0]);
++	}
+ 	acquire_token(dev, opener, format, token);
+ 
+ 	MARK();
+@@ -1864,6 +2068,10 @@
+ 		*buf = dev->buffers[index].buffer;
+ 
+ 	buf->type = type;
++	if (dev->previews.count && type == V4L2_BUF_TYPE_VIDEO_CAPTURE) {
++		buf->length = PAGE_ALIGN(dev->pix_format.sizeimage);
++		buf->bytesused = dev->pix_format.sizeimage;
++	}
+ 
+ 	if (!(buf->flags & (V4L2_BUF_FLAG_DONE | V4L2_BUF_FLAG_QUEUED))) {
+ 		/* v4l2-compliance requires these to be zero */
+@@ -1931,7 +2139,12 @@
+ 	timer_delete_sync(&dev->timeout_timer);
+ 
+ 	mutex_lock(&dev->image_mutex);
+-	if (dev->used_buffer_count != 0) {
++	if (dev->previews.count && buf->buffer.bytesused != dev->pix_format.sizeimage) {
++		/* A late frame may have raced a new reader's S_FMT. */
++		spin_lock_bh(&dev->lock);
++		dev->publishing &= ~BIT(buf->buffer.index);
++		spin_unlock_bh(&dev->lock);
++	} else if (dev->used_buffer_count != 0) {
+ 		spin_lock_bh(&dev->list_lock);
+ 		list_move_tail(&buf->list_head, &dev->outbufs_list);
+ 		spin_unlock_bh(&dev->list_lock);
+@@ -1997,6 +2210,11 @@
+ 		break;
+ 	case V4L2_BUF_TYPE_VIDEO_OUTPUT:
+ 		spin_lock_bh(&dev->lock);
++		if (dev->previews.count && buf->bytesused != dev->pix_format.sizeimage) {
++			dev->publishing &= ~BIT(index);
++			spin_unlock_bh(&dev->lock);
++			return -EAGAIN;
++		}
+ 		if (dev->on_demand && dev->mmap_capture &&
+ 		    (!(dev->capture_queued & BIT(index)) ||
+ 		     (dev->pending_frame & BIT(index)))) {
+@@ -2017,7 +2235,9 @@
+ 			bufd->buffer.flags &=
+ 				~V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC;
+ 		}
+-		if (dev->pix_format_has_valid_sizeimage) {
++		if (dev->previews.count) {
++			bufd->buffer.bytesused = buf->bytesused;
++		} else if (dev->pix_format_has_valid_sizeimage) {
+ 			if (buf->bytesused >= dev->pix_format.sizeimage) {
+ 				bufd->buffer.bytesused =
+ 					dev->pix_format.sizeimage;
+@@ -2164,6 +2384,8 @@
+ 		if (index < 0)
+ 			return index;
+ 		*buf = dev->buffers[index].buffer;
++		if (dev->previews.count)
++			buf->length = PAGE_ALIGN(dev->pix_format.sizeimage);
+ 		unset_flags(buf->flags);
+ 		break;
+ 	case V4L2_BUF_TYPE_VIDEO_OUTPUT:
+@@ -2308,9 +2530,14 @@
+ 			dev->on_demand = !dev->sustain_framerate &&
+ 				!dev->timeout_jiffies &&
+ 				output_subscribed_to_usage(dev->vdev, 0);
+-			WRITE_ONCE(dev->dual_rate, tpf.numerator == 1 &&
+-				   tpf.denominator == 60 &&
+-				   output_subscribed_to_usage(dev->vdev, CLIENT_USAGE_F_60_30));
++			if (!dev->previews.count) {
++				bool dual = tpf.numerator == 1 && tpf.denominator == 60 &&
++					output_subscribed_to_usage(dev->vdev, CLIENT_USAGE_F_60_30);
++
++				WRITE_ONCE(dev->dual_rate, dual);
++			}
++			if (dev->previews.count && !dev->dual_rate)
++				client_usage_queue_event(dev->vdev);
+ 			if (dev->dual_rate && !has_capture_token(dev->stream_tokens))
+ 				restore_reader_rate(dev);
+ 		}
+@@ -2354,7 +2581,8 @@
+ 				dev->on_demand = false;
+ 			dev->pending_frame = 0;
+ 			dev->publishing = 0;
+-			WRITE_ONCE(dev->dual_rate, false);
++			if (!dev->previews.count)
++				WRITE_ONCE(dev->dual_rate, false);
+ 			release_token(dev, opener, stream);
+ 		}
+ 		spin_unlock_bh(&dev->lock);
+@@ -2411,6 +2639,11 @@
+ 	memset(&ev, 0, sizeof(ev));
+ 	ev.type = V4L2_EVENT_PRI_CLIENT_USAGE;
+ 	usage->count = !has_capture_token(dev->stream_tokens);
++	if (dev->previews.count) {
++		usage->width = dev->pix_format.width;
++		usage->height = dev->pix_format.height;
++		usage->fps = dev->capture_param.timeperframe.denominator;
++	}
+ 	if (!dev->sustain_framerate && !dev->timeout_jiffies)
+ 		usage->capabilities = CLIENT_USAGE_CAP_SAFE_OUTPUT;
+ 
+@@ -2505,6 +2738,12 @@
+ 	if (result < 0)
+ 		return result;
+ 
++	if (dev->previews.count && !has_output_token(opener->format_token) &&
++	    (!has_capture_token(opener->format_token) ||
++	     size > PAGE_ALIGN(dev->pix_format.sizeimage))) {
++		result = -EINVAL;
++		goto exit_mmap_unlock;
++	}
+ 	if (size > dev->buffer_size) {
+ 		dprintk("mmap() attempt to map %lubytes when %ubytes are "
+ 			"allocated to buffers\n",
+@@ -3461,6 +3700,7 @@
+ 
+ static const struct v4l2_ioctl_ops v4l2_loopback_ioctl_ops = {
+ 	// clang-format off
++	.vidioc_default		= &set_preview_modes,
+ 	.vidioc_querycap		= &vidioc_querycap,
+ 	.vidioc_enum_framesizes		= &vidioc_enum_framesizes,
+ 	.vidioc_enum_frameintervals	= &vidioc_enum_frameintervals,

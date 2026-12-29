@@ -1,3 +1,73 @@
+linux-xiaomi-marble (7.4.0+marble9) unstable; urgency=medium
+
+  * Build from marble-7.4 by default. Use arm64 defconfig and the kernel's
+    sm7475.config directly, including NTSYNC as a loadable module.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Tue, 29 Dec 2026 10:43:48 +0800
+
+linux-xiaomi-marble (7.4.0+marble8) unstable; urgency=medium
+
+  * Add 4096x2304 at 45 fps and 3072x1712 at 60 fps to the front
+    camera using unbinned sensor crops at the existing clock rates.
+  * Let V4L2 clients select 30 or 45 fps at 4K and negotiate a
+    fourth preview size with the updated camera service.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Mon, 28 Dec 2026 23:26:35 +0800
+
+linux-xiaomi-marble (7.4.0+marble7) unstable; urgency=medium
+
+  * Let VFE 680 capture Bayer frames with the aligned line stride
+    requested by the software ISP for GPU texture import.
+  * Preserve pending Adreno work across preemption timeouts and stop
+    replay if the GPU cannot be reset and initialized safely.
+  * Limit GMU waits for a concurrent SMMU fault dump.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Mon, 28 Dec 2026 22:44:05 +0800
+
+linux-xiaomi-marble (7.4.0+marble6) unstable; urgency=medium
+
+  * Keep the Adreno HFI interrupt handler from clearing replies that
+    the GPU driver polls during camera startup and other GPU work.
+  * Mask HFI interrupts before the GMU starts on each GPU wakeup.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Mon, 28 Dec 2026 19:44:38 +0800
+
+linux-xiaomi-marble (7.4.0+marble5) unstable; urgency=medium
+
+  * Reduce OV64B40 and S5K3P9 startup delays by limiting CPU wakeup
+    latency while the sensors are programmed.
+  * Add a 4608x2592 S5K3P9 readout for 4K video at 30 fps.
+  * Propagate Adreno preemption setup errors and release the GMU
+    request on initialization failures.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Mon, 28 Dec 2026 18:42:47 +0800
+
+linux-xiaomi-marble (7.4.0+marble4) unstable; urgency=medium
+
+  * Build with the Marble 7.4 OV64B40 and S5K3P9 video modes and
+    the front camera's additional device tree link frequencies.
+  * Let capture clients select a supported size and frame rate on each
+    on-demand loopback. Keep mapped frames stable while a reader holds
+    them and signal source changes when the producer rotates the image.
+  * Refresh IMX355 exposure limits on mode changes and reject GPU jobs
+    when runtime resume or hardware initialization fails.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Mon, 28 Dec 2026 15:14:00 +0800
+
+linux-xiaomi-marble (7.4.0+marble2) unstable; urgency=medium
+
+  * Request DDR bandwidth during CDSP startup to restore automatic boot
+    and the FastRPC compute devices on Marble.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Sat, 26 Dec 2026 21:55:17 +0800
+
+linux-xiaomi-marble (7.4.0+marble1) unstable; urgency=medium
+
+  * Build Linux 7.4 from marble-7.4 with the upstream Rust Binder driver
+    and binderfs. Keep BTF enabled and turn off ThinLTO so both can build.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Sat, 26 Dec 2026 18:33:19 +0800
+
 linux-xiaomi-marble (7.3.9+marble7) unstable; urgency=medium
 
   * Report resolution changes to V4L2 subscribers after a successful
