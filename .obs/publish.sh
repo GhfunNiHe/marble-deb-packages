@@ -1,16 +1,10 @@
 #!/usr/bin/env bash
-# Run from the checkout root: bash .obs/publish.sh UPLOAD_DIR|--configure
+# Run from the checkout root: bash .obs/publish.sh SOURCE_DIR|--configure
 set -euo pipefail
 source .obs/plan.sh
 shopt -s nullglob dotglob
 fail() { echo "OBS: $*" >&2; exit 1; }
 
-dirs=()
-if [[ $1 != --configure ]]; then
-    upload=$(realpath "$1")
-    dirs=("$upload"/*)
-    (( ${#dirs[@]} )) || fail "No source packages in $upload"
-fi
 [[ ${OBS_PROJECT:-} =~ ^home:([a-zA-Z0-9_.-]+):[a-zA-Z0-9_.+-]+$ ]] || fail 'Set OBS_PROJECT to home:USER:PROJECT'
 user=${BASH_REMATCH[1]}
 [[ ${GITHUB_SHA:-} =~ ^[0-9a-f]+$ ]] || fail 'Missing GitHub commit SHA'
@@ -56,7 +50,6 @@ project_meta() {
     local edits=(-s '/project[not(publish)]' -t elem -n publish
         -d '/project/publish/disable[not(@*)]'
         -s '/project/publish[not(enable[not(@*)])]' -t elem -n enable)
-    repositories > "$tmp/repos"
     while read -r repo parent paths; do
         xpath="/project/repository[@name='$repo']"
         edits+=(-s "/project[not(repository[@name='$repo'])]" -t elem -n repository
@@ -127,7 +120,8 @@ publish() {
     xmlstarlet sel -t -m '/directory/entry' -v 'concat(@md5,"  ",@name)' -n -b -n "$tmp/current" |
         sed '/^$/d' | sort > "$tmp/remote"
     if cmp -s "$tmp/local" "$tmp/remote"; then
-        echo "$name: unchanged"
+        revision=$(xmlstarlet sel -t -v '/directory/@rev' "$tmp/current")
+        echo "$name: unchanged at revision $revision"
         return
     fi
     # Only retire files listed in the previous .dsc. Never fetch old tarballs.
@@ -153,6 +147,7 @@ publish() {
         result=$(xmlstarlet sel -t -v 'concat(/directory/@error,":",/directory/@rev)' "$tmp/result")
         if [[ $result == :?* ]]; then
             echo "$name: committed revision ${result#:}"
+            revision=${result#:}
             return
         fi
         [[ $result == missing:* && $attempt != 3 ]] || fail "$name: commit failed ($result)"
@@ -165,21 +160,15 @@ publish() {
     done
 }
 
-sources > "$tmp/sources"
-for dir in "${dirs[@]}"; do
-    if [[ ! -d $dir || -L $dir ]] || ! grep -Fxq -- "${dir##*/}" "$tmp/sources"; then
-        fail "Unexpected source: $dir"
-    fi
-done
-project_meta
-project_config
-failed=()
-for dir in "${dirs[@]}"; do
-    # Keep errexit inside each package, but let the other uploads finish.
-    set +e
-    ( set -e; publish "$dir" )
-    status=$?
-    set -e
-    if (( status )); then failed+=("${dir##*/}"); fi
-done
-(( ${#failed[@]} == 0 )) || fail "Failed packages: ${failed[*]}"
+repositories > "$tmp/repos"
+if [[ $1 == --configure ]]; then
+    project_meta
+    project_config
+else
+    dir=${1%/}
+    [[ -d $dir && ! -L $dir ]] || fail "Invalid source directory: $dir"
+    sources | grep -Fx -- "${dir##*/}" >/dev/null || fail "Unexpected source: $dir"
+    publish "$dir"
+    [[ $revision =~ ^[0-9]+$ ]] || fail "Missing revision for $dir"
+    echo "revision=$revision" >> "${GITHUB_OUTPUT:-/dev/null}"
+fi

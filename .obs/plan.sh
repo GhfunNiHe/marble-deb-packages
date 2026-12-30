@@ -34,6 +34,10 @@ select_sources() {
     if [[ -n ${SOURCES:-} ]]; then
         local -a requested
         read -ra requested <<< "${SOURCES//,/ }"
+        if (( ${#requested[@]} == 0 )); then
+            echo 'Specify at least one source name or leave the field empty for all packages.' >&2
+            return 1
+        fi
         for name in "${requested[@]}"; do
             if [[ $name == libcamera ]]; then
                 sources | grep '^libcamera-'

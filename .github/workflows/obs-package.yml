@@ -1,0 +1,82 @@
+name: Build one OBS package
+
+on:
+  workflow_call:
+    inputs:
+      source:
+        required: true
+        type: string
+      monitor_only:
+        type: boolean
+        default: false
+    secrets:
+      OBS_SSH_PRIVATE_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  OBS_PROJECT: ${{ vars.OBS_PROJECT }}
+  SOURCE: ${{ inputs.source }}
+
+jobs:
+  prepare:
+    name: Export source
+    if: ${{ !inputs.monitor_only }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Prepare and unpack the Debian source package
+        run: bash .obs/prepare.sh "$SOURCE" "$RUNNER_TEMP/upload"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.source }}
+          path: ${{ runner.temp }}/upload/${{ inputs.source }}/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  submit:
+    name: Submit source
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      revision: ${{ steps.submit.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.source }}
+          path: ${{ runner.temp }}/upload/${{ inputs.source }}/
+      - name: Install the official OBS client
+        run: bash .obs/install-client.sh
+      - name: Commit changed files to OBS
+        id: submit
+        env:
+          OBS_SSH_PRIVATE_KEY: ${{ secrets.OBS_SSH_PRIVATE_KEY }}
+        run: bash .obs/publish.sh "$RUNNER_TEMP/upload/$SOURCE"
+
+  watch:
+    name: ARM64 builds
+    needs: submit
+    if: ${{ !cancelled() && (inputs.monitor_only || needs.submit.result == 'success') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Wait for each enabled OBS repository
+        env:
+          REVISION: ${{ needs.submit.outputs.revision }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xmlstarlet
+          bash .obs/watch.sh "$SOURCE" "$REVISION"

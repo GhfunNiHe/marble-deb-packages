@@ -11,22 +11,36 @@ on:
       - '!**/*.md'
       - '.github/scripts/prepare-source.sh'
       - '.github/workflows/build-obs.yml'
+      - '.github/workflows/obs-package.yml'
   workflow_dispatch:
     inputs:
       sources:
         description: 'Source names separated by spaces or commas (empty: all; libcamera: all ABIs)'
         type: string
         default: ''
+      monitor_only:
+        description: 'Watch existing OBS builds without uploading sources'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+# Preserve the order of pushes. Read-only checks never hold the upload queue.
+concurrency:
+  group: obs-${{ inputs.monitor_only && github.run_id || vars.OBS_PROJECT }}
+  cancel-in-progress: false
+  queue: max
+
 jobs:
   select:
+    name: Select sources and configure OBS
     if: github.ref == 'refs/heads/main' && vars.OBS_PROJECT != ''
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     outputs:
       sources: ${{ steps.plan.outputs.sources }}
+      packages: ${{ steps.plan.outputs.packages }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -36,71 +50,126 @@ jobs:
         env:
           BEFORE: ${{ github.event.before }}
           SOURCES: ${{ inputs.sources }}
+          MONITOR_ONLY: ${{ inputs.monitor_only }}
         run: |
           sources=$(bash .obs/plan.sh)
+          if [[ $MONITOR_ONLY == true ]]; then
+            # All existing builds can be watched independently.
+            packages=$sources
+            sources='[]'
+          else
+            packages=$(jq -c '. - ["libmbim", "libqmi", "libssc", "iio-sensor-proxy-ssc",
+              "modemmanager", "marble-device-support", "libcamera-0.8",
+              "pipewire-plugin-libcamera", "linux-xiaomi-marble"]' <<< "$sources")
+          fi
           echo "sources=$sources" | tee -a "$GITHUB_OUTPUT"
-
-  prepare:
-    name: Export ${{ matrix.source }}
-    needs: select
-    if: needs.select.outputs.sources != '[]'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        source: ${{ fromJSON(needs.select.outputs.sources) }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Prepare and unpack the Debian source package
-        env:
-          SOURCE: ${{ matrix.source }}
-        run: bash .obs/prepare.sh "$SOURCE" "$RUNNER_TEMP/upload"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.source }}
-          # Keep the source directory even when only one artifact is downloaded.
-          path: ${{ runner.temp }}/upload/
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 3
-
-  publish:
-    name: Submit sources to OBS
-    needs: [select, prepare]
-    if: "!cancelled() && needs.select.result == 'success' && github.ref == 'refs/heads/main'"
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    concurrency:
-      group: obs-${{ vars.OBS_PROJECT }}
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        if: needs.select.outputs.sources != '[]'
-        with:
-          path: ${{ runner.temp }}/upload
-          merge-multiple: true
+          echo "packages=$packages" | tee -a "$GITHUB_OUTPUT"
       - name: Install the official OBS client
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends openssh-client xmlstarlet \
-            python3-venv python3-rpm python3-cryptography python3-ruamel.yaml python3-urllib3
-          /usr/bin/python3 -m venv --system-site-packages "$RUNNER_TEMP/osc"
-          "$RUNNER_TEMP/osc/bin/pip" install --no-deps osc==1.28.0
-          echo "$RUNNER_TEMP/osc/bin" >> "$GITHUB_PATH"
-      - name: Configure aarch64 repositories and commit sources
+        if: ${{ !inputs.monitor_only }}
+        run: bash .obs/install-client.sh
+      - name: Configure ARM64 repositories
+        if: ${{ !inputs.monitor_only }}
         env:
           OBS_PROJECT: ${{ vars.OBS_PROJECT }}
           OBS_SSH_PRIVATE_KEY: ${{ secrets.OBS_SSH_PRIVATE_KEY }}
-          SOURCES: ${{ needs.select.outputs.sources }}
-        run: |
-          if [[ $SOURCES == '[]' ]]; then
-            bash .obs/publish.sh --configure
-          else
-            bash .obs/publish.sh "$RUNNER_TEMP/upload"
-          fi
+        run: bash .obs/publish.sh --configure
+
+  packages:
+    name: Build ${{ matrix.source }}
+    needs: select
+    if: needs.select.outputs.packages != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ inputs.monitor_only && 20 || 4 }}
+      matrix:
+        source: ${{ fromJSON(needs.select.outputs.packages) }}
+    uses: ./.github/workflows/obs-package.yml
+    with:
+      source: ${{ matrix.source }}
+      monitor_only: ${{ inputs.monitor_only || false }}
+    secrets:
+      OBS_SSH_PRIVATE_KEY: ${{ !inputs.monitor_only && secrets.OBS_SSH_PRIVATE_KEY || '' }}
+
+  # A skipped prerequisite uses the existing OBS library. A failed one blocks
+  # only its consumers. Kernel and unrelated builds have no library edges.
+  mbim:
+    name: Build libmbim
+    needs: select
+    if: ${{ contains(fromJSON(needs.select.outputs.sources), 'libmbim') }}
+    uses: ./.github/workflows/obs-package.yml
+    with:
+      source: libmbim
+    secrets: &obs-key
+      OBS_SSH_PRIVATE_KEY: ${{ secrets.OBS_SSH_PRIVATE_KEY }}
+
+  qmi:
+    name: Build libqmi
+    needs: [select, mbim]
+    if: ${{ !cancelled() && !failure() && needs.select.result == 'success' && contains(fromJSON(needs.select.outputs.sources), 'libqmi') }}
+    uses: ./.github/workflows/obs-package.yml
+    with:
+      source: libqmi
+    secrets: *obs-key
+
+  ssc:
+    name: Build libssc
+    needs: [select, mbim, qmi]
+    if: ${{ !cancelled() && !failure() && needs.select.result == 'success' && contains(fromJSON(needs.select.outputs.sources), 'libssc') }}
+    uses: ./.github/workflows/obs-package.yml
+    with:
+      source: libssc
+    secrets: *obs-key
+
+  sensors:
+    name: Build iio-sensor-proxy-ssc
+    needs: [select, mbim, qmi, ssc]
+    if: ${{ !cancelled() && !failure() && needs.select.result == 'success' && contains(fromJSON(needs.select.outputs.sources), 'iio-sensor-proxy-ssc') }}
+    uses: ./.github/workflows/obs-package.yml
+    with:
+      source: iio-sensor-proxy-ssc
+    secrets: *obs-key
+
+  modem:
+    name: Build modemmanager
+    needs: [select, mbim, qmi]
+    if: ${{ !cancelled() && !failure() && needs.select.result == 'success' && contains(fromJSON(needs.select.outputs.sources), 'modemmanager') }}
+    uses: ./.github/workflows/obs-package.yml
+    with:
+      source: modemmanager
+    secrets: *obs-key
+
+  device:
+    name: Build marble-device-support
+    needs: [select, qmi]
+    if: ${{ !cancelled() && !failure() && needs.select.result == 'success' && contains(fromJSON(needs.select.outputs.sources), 'marble-device-support') }}
+    uses: ./.github/workflows/obs-package.yml
+    with:
+      source: marble-device-support
+    secrets: *obs-key
+
+  camera:
+    name: Build libcamera-0.8
+    needs: select
+    if: ${{ contains(fromJSON(needs.select.outputs.sources), 'libcamera-0.8') }}
+    uses: ./.github/workflows/obs-package.yml
+    with:
+      source: libcamera-0.8
+    secrets: *obs-key
+
+  pipewire:
+    name: Build pipewire-plugin-libcamera
+    needs: [select, camera]
+    if: ${{ !cancelled() && !failure() && needs.select.result == 'success' && contains(fromJSON(needs.select.outputs.sources), 'pipewire-plugin-libcamera') }}
+    uses: ./.github/workflows/obs-package.yml
+    with:
+      source: pipewire-plugin-libcamera
+    secrets: *obs-key
+
+  kernel:
+    name: Build linux-xiaomi-marble
+    needs: select
+    if: ${{ contains(fromJSON(needs.select.outputs.sources), 'linux-xiaomi-marble') }}
+    uses: ./.github/workflows/obs-package.yml
+    with:
+      source: linux-xiaomi-marble
+    secrets: *obs-key
