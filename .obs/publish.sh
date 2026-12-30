@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# Run from the checkout root: bash .obs/publish.sh UPLOAD_DIR
+# Run from the checkout root: bash .obs/publish.sh UPLOAD_DIR|--configure
 set -euo pipefail
 source .obs/plan.sh
 shopt -s nullglob dotglob
 fail() { echo "OBS: $*" >&2; exit 1; }
 
-upload=$(realpath "$1")
-dirs=("$upload"/*)
-(( ${#dirs[@]} )) || fail "No source packages in $upload"
+dirs=()
+if [[ $1 != --configure ]]; then
+    upload=$(realpath "$1")
+    dirs=("$upload"/*)
+    (( ${#dirs[@]} )) || fail "No source packages in $upload"
+fi
 [[ ${OBS_PROJECT:-} =~ ^home:([a-zA-Z0-9_.-]+):[a-zA-Z0-9_.+-]+$ ]] || fail 'Set OBS_PROJECT to home:USER:PROJECT'
 user=${BASH_REMATCH[1]}
 [[ ${GITHUB_SHA:-} =~ ^[0-9a-f]+$ ]] || fail 'Missing GitHub commit SHA'
@@ -68,6 +71,21 @@ project_meta() {
     done < "$tmp/repos"
     meta "$base" "<project name='$OBS_PROJECT'><title>Marble Debian and Ubuntu packages</title>
         <description/><person userid='$user' role='maintainer'/></project>" "${edits[@]}"
+}
+
+project_config() {
+    # Only replace the part owned by this workflow.
+    api "$base/_config" > "$tmp/current-config"
+    {
+        sed '/^# BEGIN marble-deb-packages$/,/^# END marble-deb-packages$/d' "$tmp/current-config"
+        echo '# BEGIN marble-deb-packages'
+        cat .obs/prjconf
+        echo '# END marble-deb-packages'
+    } > "$tmp/config"
+    if ! cmp -s "$tmp/current-config" "$tmp/config"; then
+        echo "Updating $base/_config"
+        api -T "$tmp/config" "$base/_config" >/dev/null
+    fi
 }
 
 package_meta() {
@@ -154,6 +172,7 @@ for dir in "${dirs[@]}"; do
     fi
 done
 project_meta
+project_config
 failed=()
 for dir in "${dirs[@]}"; do
     # Keep errexit inside each package, but let the other uploads finish.

@@ -68,8 +68,8 @@ jobs:
 
   publish:
     name: Submit sources to OBS
-    needs: prepare
-    if: "!cancelled() && needs.prepare.result != 'skipped' && github.ref == 'refs/heads/main'"
+    needs: [select, prepare]
+    if: "!cancelled() && needs.select.result == 'success' && github.ref == 'refs/heads/main'"
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     concurrency:
@@ -80,6 +80,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v8
+        if: needs.select.outputs.sources != '[]'
         with:
           path: ${{ runner.temp }}/upload
       - name: Install the official OBS client
@@ -94,4 +95,10 @@ jobs:
         env:
           OBS_PROJECT: ${{ vars.OBS_PROJECT }}
           OBS_SSH_PRIVATE_KEY: ${{ secrets.OBS_SSH_PRIVATE_KEY }}
-        run: bash .obs/publish.sh "$RUNNER_TEMP/upload"
+          SOURCES: ${{ needs.select.outputs.sources }}
+        run: |
+          if [[ $SOURCES == '[]' ]]; then
+            bash .obs/publish.sh --configure
+          else
+            bash .obs/publish.sh "$RUNNER_TEMP/upload"
+          fi

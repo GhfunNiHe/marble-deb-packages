@@ -46,11 +46,16 @@ select_sources() {
         done
     elif [[ -z ${BEFORE:-} || $BEFORE =~ ^0+$ ]]; then
         sources
+    elif ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+        # The displaced tip of a force push may not exist in a fresh checkout.
+        echo 'Previous commit unavailable; checking all OBS sources.' >&2
+        sources
     else
         git diff --no-renames --name-only "$BEFORE" HEAD | while read -r path; do
             case $path in
                 *.md) ;;
-                .obs/*|.github/workflows/build-obs.yml) sources ;;
+                .obs/targets.json|.obs/prepare.sh) sources ;;
+                .obs/*|.github/workflows/build-obs.yml) ;;
                 .github/scripts/prepare-source.sh) sources | grep -vx linux-xiaomi-marble ;;
                 libcamera/*) sources | grep '^libcamera-' ;;
                 */*) sources | grep -Fx -- "${path%%/*}" || : ;;

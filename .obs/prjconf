@@ -1,0 +1,6 @@
+# Prefer the distribution packages over alternative providers of the same ABI.
+Prefer: libjpeg-dev libunwind-dev libselinux-dev libsdl2-2.0-0 rustc
+Prefer: libavcodec60 libavformat60 libavfilter9
+Prefer: libavcodec61 libavformat61 libavfilter10
+Prefer: libavcodec62 libavformat62 libavfilter11
+Prefer: libavcodec63 libavformat63 libavfilter12
