@@ -61,7 +61,8 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.source }}
-          path: ${{ runner.temp }}/upload/${{ matrix.source }}/
+          # Keep the source directory even when only one artifact is downloaded.
+          path: ${{ runner.temp }}/upload/
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
@@ -83,6 +84,7 @@ jobs:
         if: needs.select.outputs.sources != '[]'
         with:
           path: ${{ runner.temp }}/upload
+          merge-multiple: true
       - name: Install the official OBS client
         run: |
           sudo apt-get update
