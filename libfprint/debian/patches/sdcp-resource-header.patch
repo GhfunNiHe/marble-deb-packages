@@ -1,0 +1,16 @@
+Description: Generate the SDCP resource header before compiling fpi-sdcp.c
+ With TOD disabled, libfprint 1.95.2+tod1 only requests the C output of
+ compile_resources. Include both outputs so Ninja orders the header before
+ the objects that include it, even on a clean parallel build.
+Origin: vendor
+Forwarded: no
+--- a/libfprint/meson.build
++++ b/libfprint/meson.build
+@@ -215,6 +215,4 @@
+     if not get_option('tod')
+-        libfprint_private_sources += [
+-            sdcp_ca_store_resource[0],
+-        ]
++        libfprint_private_sources += sdcp_ca_store_resource
+     endif
+ endif
