@@ -1,0 +1,39 @@
+Description: Pass one SDCP context to OpenSSL 3.0 on Ubuntu Noble
+ The KBKDF provider in OpenSSL 3.0 reads only the first info parameter.
+ Concatenate the two inputs in protocol order so the upstream SDCP test
+ vectors work on Noble as well as on newer OpenSSL versions.
+Origin: vendor
+Forwarded: no
+Reference: https://github.com/openssl/openssl/blob/openssl-3.0.13/providers/implementations/kdfs/kbkdf.c#L320
+--- a/libfprint/fpi-sdcp.c
++++ b/libfprint/fpi-sdcp.c
+@@ -573,5 +573,6 @@
+   g_autoptr(EVP_KDF_CTX) kdf_ctx = NULL;
+   g_autofree guint8 *secret = NULL;
+-  OSSL_PARAM params[8];
++  g_autoptr(GByteArray) context = g_byte_array_new ();
++  OSSL_PARAM params[7];
+   int i = 0;
+
+@@ -592,13 +593,14 @@
+                                                    strlen (label));
+
++  /* OpenSSL 3.0 accepts a single KBKDF context. */
+   if (context_a)
++    g_byte_array_append (context, g_bytes_get_data (context_a, NULL),
++                         g_bytes_get_size (context_a));
++  if (context_b)
++    g_byte_array_append (context, g_bytes_get_data (context_b, NULL),
++                         g_bytes_get_size (context_b));
++  if (context->len)
+     params[i++] = OSSL_PARAM_construct_octet_string (OSSL_KDF_PARAM_INFO,
+-                                                     (void *) (g_bytes_get_data (context_a, NULL)),
+-                                                     g_bytes_get_size (context_a));
+-
+-  if (context_b)
+-    params[i++] = OSSL_PARAM_construct_octet_string (OSSL_KDF_PARAM_INFO,
+-                                                     (void *) (g_bytes_get_data (context_b, NULL)),
+-                                                     g_bytes_get_size (context_b));
++                                                     context->data, context->len);
+
+   params[i++] = OSSL_PARAM_construct_end ();

@@ -1,0 +1,282 @@
+Subject: [PATCH] software_isp: reuse read mappings in the EGL input cache
+
+On Debian libcamera 0.8.0 the same RAW buffer may be mapped and unmapped
+for every statistics pass. Keep the read-only mapping with its imported
+texture until eviction or stream stop. Synchronize each CPU read even
+when reusing a mapping. On a mapping failure invalidate the statistics
+and complete the request so the next frame can retry.
+
+Origin: vendor
+Forwarded: no
+
+--- a/src/libcamera/software_isp/debayer_egl.h
++++ b/src/libcamera/software_isp/debayer_egl.h
+@@ -63,13 +63,22 @@
+ 	SizeRange sizes(PixelFormat inputFormat, const Size &inputSize) override;
+ 
+ private:
++	struct InputBuffer {
++		SharedFD fd;
++		std::unique_ptr<eGLImage> image;
++		std::optional<MappedFrameBuffer> mapping;
++		unsigned int offset = 0;
++
++		bool map(const FrameBuffer *input);
++	};
++
+ 	static int getInputConfig(PixelFormat inputFormat, DebayerInputConfig &config);
+ 	int initBayerShaders(PixelFormat inputFormat, PixelFormat outputFormat);
+ 	int getShaderVariableLocations();
+ 	void setShaderVariableValues(eGLImage &eGLImageIn, const DebayerParams &params);
+-	int debayerGPU(FrameBuffer *input, FrameBuffer *output, const DebayerParams &params, std::optional<MappedFrameBuffer> *mappedInputBuffer, std::optional<DmaSyncer> *inputBufferDmaSyncer);
++	int debayerGPU(eGLImage &image, FrameBuffer *output, const DebayerParams &params);
+ 
+-	eGLImage *getCachedInputFrameBuffer(FrameBuffer *input, std::optional<MappedFrameBuffer> *inMapped, std::optional<DmaSyncer> *inDmaSyncer);
++	InputBuffer *getCachedInputFrameBuffer(FrameBuffer *input, std::optional<DmaSyncer> &syncer);
+ 	eGLImage *getCachedOutputFrameBuffer(FrameBuffer *output);
+ 
+ 	/* Shader program identifiers */
+@@ -77,8 +86,8 @@
+ 	GLuint fragmentShaderId_ = 0;
+ 	GLuint programId_ = 0;
+ 
+-	/* Pointer to object representing input texture */
+-	std::deque<std::pair<SharedFD, std::unique_ptr<eGLImage>>> eglImageInCache_;
++	/* A mapping lives as long as its cached input texture. */
++	std::deque<InputBuffer> eglImageInCache_;
+ 	std::deque<std::pair<SharedFD, std::unique_ptr<eGLImage>>> eglImageOutCache_;
+ 	unsigned int inputBufferCount_;
+ 	unsigned int outputBufferCount_;
+--- a/src/libcamera/software_isp/debayer_egl.cpp
++++ b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -10,7 +10,6 @@
+ #include "debayer_egl.h"
+ 
+ #include <algorithm>
+-#include <assert.h>
+ #include <memory>
+ #include <span>
+ #include <stdlib.h>
+@@ -506,56 +505,75 @@
+ 	return;
+ }
+ 
+-eGLImage *DebayerEGL::getCachedInputFrameBuffer(FrameBuffer *input, std::optional<MappedFrameBuffer> *inMapped, std::optional<DmaSyncer> *inDmaSyncer)
++bool DebayerEGL::InputBuffer::map(const FrameBuffer *input)
++{
++	const FrameBuffer::Plane &plane = input->planes()[0];
++
++	if (mapping && offset == plane.offset &&
++	    mapping->planes()[0].size() == plane.length)
++		return true;
++
++	mapping.emplace(input, MappedFrameBuffer::MapFlag::Read);
++	if (!mapping->isValid()) {
++		LOG(Debayer, Error) << "Failed to map the Bayer input buffer";
++		mapping.reset();
++		return false;
++	}
++
++	offset = plane.offset;
++	return true;
++}
++
++DebayerEGL::InputBuffer *DebayerEGL::getCachedInputFrameBuffer(FrameBuffer *input,
++							      std::optional<DmaSyncer> &syncer)
+ {
+ 	const SharedFD &fd = input->planes()[0].fd;
+-	bool cache_miss = true;
+-	eGLImage *eglImageIn;
+-
+-	for (auto &[ifd, img] : eglImageInCache_) {
+-		if (ifd == fd) {
+-			eglImageIn = img.get();
+-			cache_miss = false;
++	InputBuffer *buffer = nullptr;
++
++	for (auto &entry : eglImageInCache_) {
++		if (entry.fd == fd) {
++			buffer = &entry;
+ 			break;
+ 		}
+ 	}
+ 
+-	if (cache_miss) {
++	const bool cacheMiss = !buffer;
++	if (cacheMiss) {
+ 		if (eglImageInCache_.size() >= inputBufferCount_) {
+ 			eglImageInCache_.pop_front();
+ 			LOG(Debayer, Debug) << "Input cache " << inputBufferCount_ << " exceeded evicted entry";
+ 		}
+ 
+-		eglImageInCache_.emplace_back(fd, std::make_unique<eGLImage>(glFormat_, inputConfig_.stride / bytesPerPixel_, height_, inputConfig_.stride, GL_TEXTURE0, 0));
+-		eglImageIn = eglImageInCache_.back().second.get();
+-
+-		if (egl_.createInputDMABufTexture2D(*eglImageIn, input->planes()[0].fd.get()) == 0)
+-			return eglImageIn;
++		buffer = &eglImageInCache_.emplace_back();
++		buffer->fd = fd;
++		buffer->image = std::make_unique<eGLImage>(glFormat_, inputConfig_.stride / bytesPerPixel_,
++							   height_, inputConfig_.stride, GL_TEXTURE0, 0);
++		if (!egl_.createInputDMABufTexture2D(*buffer->image, fd.get()))
++			return buffer;
+ 
+ 		if (eglImageInCache_.size() == 1)
+ 			LOG(Debayer, Info)
+ 				<< "Importing input DMABuf failed, falling back to upload";
+-	} else if (!eglImageIn->dmabuf_import_failed_) {
+-		egl_.activateBindTexture(*eglImageIn);
+-		return eglImageIn;
+-	}
+-
+-	/* DMA mode fail create/update an existing texture using the slow path */
+-	inDmaSyncer->emplace(input->planes()[0].fd, DmaSyncer::SyncType::Read);
+-	inMapped->emplace(input, MappedFrameBuffer::MapFlag::Read);
+-	if (!inMapped->value().isValid()) {
+-		LOG(Debayer, Error) << "mmap-ing buffer(s) failed";
+-		if (cache_miss) {
++	} else if (!buffer->image->dmabuf_import_failed_) {
++		egl_.activateBindTexture(*buffer->image);
++		return buffer;
++	}
++
++	/* Keep the mapping, but synchronize each CPU read with the producer. */
++	syncer.emplace(fd, DmaSyncer::SyncType::Read);
++	if (!buffer->map(input)) {
++		if (cacheMiss)
+ 			eglImageInCache_.pop_back();
+-		}
+ 		return nullptr;
+ 	}
+-	if (cache_miss)
+-		egl_.createTexture2D(*eglImageIn, inMapped->value().planes()[0].data(), GL_NEAREST);
++
++	const uint8_t *data = buffer->mapping->planes()[0].data();
++	if (cacheMiss)
++		egl_.createTexture2D(*buffer->image, data, GL_NEAREST);
+ 	else
+-		egl_.updateTexture2D(*eglImageIn, inMapped->value().planes()[0].data());
+-
+-	return eglImageIn;
++		egl_.updateTexture2D(*buffer->image, data);
++
++	return buffer;
+ }
+ 
+ eGLImage *DebayerEGL::getCachedOutputFrameBuffer(FrameBuffer *output)
+@@ -591,20 +609,14 @@
+ 	return eglImageOut;
+ }
+ 
+-int DebayerEGL::debayerGPU(FrameBuffer *input, FrameBuffer *output, const DebayerParams &params, std::optional<MappedFrameBuffer> *inMapped, std::optional<DmaSyncer> *inDmaSyncer)
+-{
+-	eGLImage *eglImageIn;
+-	eGLImage *eglImageOut;
+-
+-	eglImageIn = getCachedInputFrameBuffer(input, inMapped, inDmaSyncer);
+-	if (!eglImageIn)
+-		return -ENOMEM;
+-	eglImageOut = getCachedOutputFrameBuffer(output);
++int DebayerEGL::debayerGPU(eGLImage &image, FrameBuffer *output, const DebayerParams &params)
++{
++	eGLImage *eglImageOut = getCachedOutputFrameBuffer(output);
+ 	if (!eglImageOut)
+ 		return -ENOMEM;
+ 
+ 	egl_.attachTextureToFBO(*eglImageOut);
+-	setShaderVariableValues(*eglImageIn, params);
++	setShaderVariableValues(image, params);
+ 
+ 	glViewport(0, 0, width_, height_);
+ 	glClear(GL_COLOR_BUFFER_BIT);
+@@ -632,46 +644,32 @@
+ 	metadata.sequence = input->metadata().sequence;
+ 	metadata.timestamp = input->metadata().timestamp;
+ 
+-	std::optional<MappedFrameBuffer> inMapped;
+ 	std::optional<DmaSyncer> inDmaSyncer;
+-
+-	if (debayerGPU(input, output, params, &inMapped, &inDmaSyncer)) {
++	InputBuffer *buffer = getCachedInputFrameBuffer(input, inDmaSyncer);
++	if (!buffer || debayerGPU(*buffer->image, output, params)) {
+ 		LOG(Debayer, Error) << "debayerGPU failed";
+-		goto error;
+-	}
+-
+-	metadata.planes()[0].bytesused = output->planes()[0].length;
+-
+-	/* Calculate stats for the whole frame */
+-	if (frame % SwStatsCpu::kStatPerNumFrames) {
+-		stats_->finishFrame(frame, 0);
++		metadata.status = FrameMetadata::FrameError;
++		metadata.planes()[0].bytesused = 0;
++		stats_->finishFrame(frame, 0, false);
+ 	} else {
+-		if (!inMapped) {
+-			/*
+-			 * The buffer was directly imported into EGL and thus
+-			 * not mapped for texture upload. Do it now for the
+-			 * CPU-based stats calculation.
+-			 */
+-			assert(!inDmaSyncer);
+-			inDmaSyncer.emplace(input->planes()[0].fd, DmaSyncer::SyncType::Read);
+-			inMapped.emplace(input, MappedFrameBuffer::MapFlag::Read);
++		metadata.planes()[0].bytesused = output->planes()[0].length;
++
++		if (frame % SwStatsCpu::kStatPerNumFrames) {
++			stats_->finishFrame(frame, 0);
++		} else {
++			if (!inDmaSyncer)
++				inDmaSyncer.emplace(buffer->fd, DmaSyncer::SyncType::Read);
++			if (buffer->map(input))
++				stats_->processFrame(frame, 0, *buffer->mapping);
++			else
++				stats_->finishFrame(frame, 0, false);
+ 		}
+-		stats_->processFrame(frame, 0, inMapped.value());
+ 	}
+ 	inDmaSyncer.reset();
+-
+ 	egl_.syncOutput();
+ 	bench_.finishFrame();
+-
+ 	outputBufferReady.emit(output);
+ 	inputBufferReady.emit(input);
+-
+-	return;
+-
+-error:
+-	bench_.finishFrame();
+-	metadata.status = FrameMetadata::FrameError;
+-	return;
+ }
+ 
+ int DebayerEGL::start()
+--- a/include/libcamera/internal/software_isp/swstats_cpu.h
++++ b/include/libcamera/internal/software_isp/swstats_cpu.h
+@@ -56,7 +56,7 @@
+ 	void enableFocusStats() { focusStats_ = true; }
+ 	void setWindow(const Rectangle &window);
+ 	void startFrame(uint32_t frame);
+-	void finishFrame(uint32_t frame, uint32_t bufferId);
++	void finishFrame(uint32_t frame, uint32_t bufferId, bool success = true);
+ 	void processFrame(uint32_t frame, uint32_t bufferId, MappedFrameBuffer &input);
+ 
+ 	void processLine0(uint32_t frame, unsigned int y, const uint8_t *src[], unsigned int statsBufferIndex = 0)
+--- a/src/libcamera/software_isp/swstats_cpu.cpp
++++ b/src/libcamera/software_isp/swstats_cpu.cpp
+@@ -429,10 +429,11 @@
+  * \param[in] bufferId ID of the statistics buffer
++ * \param[in] success False if the input could not be processed
+  *
+  * This may only be called after a successful setWindow() call.
+  */
+-void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId)
+-{
+-	bool valid = frame % kStatPerNumFrames == 0;
++void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId, bool success)
++{
++	bool valid = success && frame % kStatPerNumFrames == 0;
+ 
+ 	if (valid) {
+ 		sharedStats_->sum_ = RGB<uint64_t>({ 0, 0, 0 });

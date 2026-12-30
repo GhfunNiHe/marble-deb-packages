@@ -1,0 +1,20 @@
+Subject: [PATCH] ipa: softisp: install Marble sensor CCM configurations
+
+Install the generated sensor tuning files so the software ISP can load the
+static vendor CCMs by sensor model.
+
+Forwarded: no
+
+--- a/src/ipa/softisp/data/meson.build
++++ b/src/ipa/softisp/data/meson.build
+@@ -2,6 +2,10 @@
+ 
+ conf_files = files([
+     'uncalibrated.yaml',
++    'gc02m1.yaml',
++    'imx355.yaml',
++    'ov64b40.yaml',
++    's5k3p9.yaml',
+ ])
+ 
+ # The install_dir must match the name from the IPAModuleInfo

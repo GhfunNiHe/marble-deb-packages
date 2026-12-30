@@ -1,0 +1,8 @@
+#!/bin/sh
+# Use the same module sources for the Debian Release and offline OBS builds.
+set -eu
+
+dest=${1:?Usage: fetch-loopback OUTPUT.deb}
+curl -fsSL --retry 3 --max-time 120 -o "$dest" \
+    https://snapshot.debian.org/file/13f5086f76dceaec2280eb26bcb9a5c265f3d5e2
+printf '%s  %s\n' b10127adb568103ec5e273ffcce745da70b959098275f43c65b67f44f3fa44d8 "$dest" | sha256sum -c -

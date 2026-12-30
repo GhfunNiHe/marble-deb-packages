@@ -1,0 +1,12 @@
+Description: Include the definition of uint64_t for GCC 15
+ DmaSyncer uses uint64_t, which is no longer brought in by <memory>.
+Author: Sergei Trofimovich <slyich@gmail.com>
+Origin: backport, https://github.com/libcamera-org/libcamera/commit/91de550243121056984e5b9b693b486860655d31
+Forwarded: not-needed
+--- a/include/libcamera/internal/dma_buf_allocator.h
++++ b/include/libcamera/internal/dma_buf_allocator.h
+@@ -10,3 +10,4 @@
+ #include <memory>
++#include <stdint.h>
+ #include <string>
+ #include <vector>

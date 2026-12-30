@@ -1,0 +1,19 @@
+Subject: [PATCH] software_isp: skip worker shutdown if startup failed
+
+libcamera 0.7.0. Match the 0.8.0 stop guard. A sensor stream-on failure
+can call stop() before the debayer worker starts. A blocking invocation
+on that thread would wait forever and prevent VBLANK restoration.
+
+Origin: vendor
+Forwarded: no
+
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -400,4 +400,7 @@
+ void SoftwareIsp::stop()
+ {
++	if (!ispWorkerThread_.isRunning())
++		return;
++
+ 	debayer_->invokeMethod(&Debayer::stop,
+ 			       ConnectionTypeBlocking);

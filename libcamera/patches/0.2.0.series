@@ -1,0 +1,6 @@
+sensor-gains-0.2.patch
+sensor-properties-0.2.patch
+simple-refresh-links.patch
+simple-frame-duration-common.patch
+simple-camss-probe.patch
+simple-frame-duration-legacy.patch

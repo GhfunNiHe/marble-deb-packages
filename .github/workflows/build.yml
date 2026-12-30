@@ -2,27 +2,23 @@ name: Build Marble Deb Packages
 
 # Package overlays supplement the selected source's own packaging when needed.
 
-# Source parameters: overridable per run via workflow_dispatch. Empty refs
-# fall back to the changelog version or <pkg>/COMMIT; keep them in sync.
+# Shared defaults live in prepare-source.sh. The binary release tracks Iris main.
 env:
   SRC_FIRMWARE_REPO: ${{ inputs.firmware_src_repo || 'https://github.com/GhfunNiHe/firmware-xiaomi-marble' }}
   SRC_FIRMWARE_REF: ${{ inputs.firmware_src_ref }}          # empty = firmware-xiaomi-marble/COMMIT
-  SRC_LIBQMI_REPO: ${{ inputs.libqmi_src_repo || 'https://gitlab.freedesktop.org/mobile-broadband/libqmi' }}
+  SRC_LIBQMI_REPO: ${{ inputs.libqmi_src_repo }}
   SRC_LIBQMI_REF: ${{ inputs.libqmi_src_ref }}              # empty = libqmi/COMMIT
-  SRC_DEVSUPPORT_REPO: ${{ inputs.devsupport_src_repo || 'https://github.com/GhfunNiHe/marble-device-support' }}
+  SRC_DEVSUPPORT_REPO: ${{ inputs.devsupport_src_repo }}
   SRC_DEVSUPPORT_REF: ${{ inputs.devsupport_src_ref || 'main' }}
-  SRC_MODEMMANAGER_REPO: ${{ inputs.modemmanager_src_repo || 'https://gitlab.freedesktop.org/mobile-broadband/ModemManager' }}
+  SRC_MODEMMANAGER_REPO: ${{ inputs.modemmanager_src_repo }}
   SRC_MODEMMANAGER_REF: ${{ inputs.modemmanager_src_ref }}  # empty = modemmanager/COMMIT
-  SRC_CALLAUDIOD_POOL: https://deb.debian.org/debian/pool/main/c/callaudiod
-  SRC_LIBFPRINT_ORIG_POOL: https://ports.ubuntu.com/ubuntu-ports/pool/main/libf/libfprint
-  SRC_LIBFPRINT_DEBIAN_POOL: https://deb.debian.org/debian/pool/main/libf/libfprint
-  SRC_LIBSSC_REPO: ${{ inputs.libssc_src_repo || 'https://codeberg.org/DylanVanAssche/libssc' }}
+  SRC_LIBSSC_REPO: ${{ inputs.libssc_src_repo }}
   SRC_LIBSSC_REF: ${{ inputs.libssc_src_ref }}              # empty = v<changelog version>
-  SRC_IIO_REPO: ${{ inputs.iio_src_repo || 'https://gitlab.freedesktop.org/hadess/iio-sensor-proxy' }}
+  SRC_IIO_REPO: ${{ inputs.iio_src_repo }}
   SRC_IIO_REF: ${{ inputs.iio_src_ref }}                    # empty = <changelog version>
-  SRC_HEXAGONRPC_REPO: ${{ inputs.hexagonrpc_src_repo || 'https://github.com/linux-msm/hexagonrpc' }}
-  SRC_HEXAGONRPC_REF: ${{ inputs.hexagonrpc_src_ref || 'v0.4.0' }} # Sensor registry support
-  SRC_LIBVA_REPO: ${{ inputs.libva_src_repo || 'https://github.com/FFT-infra/qualcomm-iris-vaapi' }}
+  SRC_HEXAGONRPC_REPO: ${{ inputs.hexagonrpc_src_repo }}
+  SRC_HEXAGONRPC_REF: ${{ inputs.hexagonrpc_src_ref }}
+  SRC_LIBVA_REPO: ${{ inputs.libva_src_repo }}
   SRC_LIBVA_REF: ${{ inputs.libva_src_ref || 'main' }}  # empty = main
 
 on:
@@ -30,6 +26,9 @@ on:
     branches:
       - main
     paths:
+      - 'libmbim/**'
+      - 'libva-v4l2-iris/**'
+      - '.github/scripts/prepare-source.sh'
       - 'swclock-offset/**'
       - 'marble-fpc-sensor/**'
       - 'firmware-xiaomi-marble/**'
@@ -43,7 +42,6 @@ on:
       - '.github/workflows/build.yml'
   workflow_dispatch:
     inputs:
-      # 版本号与 debian/changelog、<pkg>/COMMIT 手动保持一致（default 不支持表达式）。
       firmware_src_repo:
         description: 'firmware-xiaomi-marble 源码仓库地址 (repo URL)'
         type: string
@@ -55,7 +53,6 @@ on:
       libqmi_src_repo:
         description: 'libqmi 源码仓库地址 (repo URL)'
         type: string
-        default: 'https://gitlab.freedesktop.org/mobile-broadband/libqmi'
       libqmi_src_ref:
         description: 'libqmi 的 tag/分支/提交（留空 = libqmi/COMMIT）'
         type: string
@@ -63,7 +60,6 @@ on:
       devsupport_src_repo:
         description: 'marble-device-support 源码仓库地址 (repo URL)'
         type: string
-        default: 'https://github.com/GhfunNiHe/marble-device-support'
       devsupport_src_ref:
         description: 'marble-device-support 的分支/tag'
         type: string
@@ -71,7 +67,6 @@ on:
       modemmanager_src_repo:
         description: 'ModemManager 源码仓库地址 (repo URL)'
         type: string
-        default: 'https://gitlab.freedesktop.org/mobile-broadband/ModemManager'
       modemmanager_src_ref:
         description: 'ModemManager 的 tag/分支/提交（留空 = modemmanager/COMMIT）'
         type: string
@@ -79,7 +74,6 @@ on:
       libssc_src_repo:
         description: 'libssc 源码仓库地址 (repo URL)'
         type: string
-        default: 'https://codeberg.org/DylanVanAssche/libssc'
       libssc_src_ref:
         description: 'libssc 的 tag/分支/提交（留空 = v<debian/changelog 版本>）'
         type: string
@@ -87,7 +81,6 @@ on:
       iio_src_repo:
         description: 'iio-sensor-proxy 源码仓库地址 (repo URL)'
         type: string
-        default: 'https://gitlab.freedesktop.org/hadess/iio-sensor-proxy'
       iio_src_ref:
         description: 'iio-sensor-proxy 的 tag/分支/提交（留空 = <debian/changelog 版本>）'
         type: string
@@ -95,15 +88,12 @@ on:
       hexagonrpc_src_repo:
         description: 'hexagonrpc 源码仓库地址 (repo URL)'
         type: string
-        default: 'https://github.com/linux-msm/hexagonrpc'
       hexagonrpc_src_ref:
-        description: 'hexagonrpc 的 tag/分支/提交（Noble 回移植默认 v0.4.0）'
+        description: 'hexagonrpc 的 tag/分支/提交（留空 = v<debian/changelog 版本>）'
         type: string
-        default: 'v0.4.0'
       libva_src_repo:
         description: 'libva-v4l2 源码仓库地址 (repo URL)'
         type: string
-        default: 'https://github.com/FFT-infra/qualcomm-iris-vaapi'
       libva_src_ref:
         description: 'libva-v4l2 的 tag/分支/提交'
         type: string
@@ -121,6 +111,7 @@ concurrency:
 jobs:
   build:
     name: Build DEBs
+    if: github.event_name == 'workflow_dispatch' || !vars.OBS_PROJECT
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 240
     container:
@@ -131,14 +122,14 @@ jobs:
       CCACHE_MAXSIZE: 4G
 
     steps:
-      # Union of the packages' Build-Depends; libqmi-glib-dev and meson come from the next step.
+      # Union of the packages' Build-Depends; libqmi-glib-dev comes from the libqmi step.
       - name: Install build tools
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            build-essential debhelper fakeroot dpkg-dev ccache git ca-certificates wget \
+            build-essential debhelper fakeroot dpkg-dev ccache git ca-certificates curl wget \
             rsync cpio kmod python3 zstd xz-utils lz4 alsa-utils \
-            ninja-build pkg-config file patch \
+            meson gobject-introspection ninja-build pkg-config file patch \
             libglib2.0-dev libprotobuf-c-dev libgstreamer-plugins-base1.0-dev \
             protobuf-compiler protobuf-c-compiler \
             libgudev-1.0-dev libpolkit-gobject-1-dev \
@@ -151,60 +142,17 @@ jobs:
             libva-dev libdrm-dev libegl-dev libgles-dev libgbm-dev \
             libvulkan-dev ffmpeg
 
+      - name: Checkout
+        uses: actions/checkout@v7
+
       - name: Build libmbim for ModemManager
         run: |
-          apt-get install -y --no-install-recommends meson gobject-introspection
-          mkdir -p "$RUNNER_TEMP/libmbim"
-          cd "$RUNNER_TEMP/libmbim"
-          for f in \
-            libmbim_1.32.0-1.dsc \
-            libmbim_1.32.0.orig.tar.xz \
-            libmbim_1.32.0-1.debian.tar.xz; do
-            wget -q -O "$f" "https://deb.debian.org/debian/pool/main/libm/libmbim/$f"
-          done
-          dpkg-source -x libmbim_1.32.0-1.dsc src
-          cd src
+          .github/scripts/prepare-source.sh libmbim "$RUNNER_TEMP/libmbim/src"
+          cd "$RUNNER_TEMP/libmbim/src"
           DEB_BUILD_PROFILES=nodoc dpkg-buildpackage -b -us -uc
           apt-get install -y ../libmbim-glib4_*.deb ../libmbim-glib-dev_*.deb \
             ../libmbim-proxy_*.deb ../libmbim-utils_*.deb ../gir1.2-mbim-*.deb
           dpkg-query -W -f='${Package} ${Version}\n' libmbim-glib4 libmbim-glib-dev
-
-      # noble has meson 1.3.2, libssc needs >= 1.4.0: build 1.4.2 as a dpkg-registered package.
-      - name: Bootstrap meson 1.4.2 (noble has 1.3.2)
-        run: |
-          if command -v meson >/dev/null 2>&1 \
-             && dpkg --compare-versions "$(meson --version)" ge 1.4.0; then
-            echo "meson $(meson --version) already satisfies libssc"
-            exit 0
-          fi
-
-          MESON_VERSION=1.4.2
-          rm -rf /tmp/meson-build /tmp/meson-pkg
-          mkdir -p /tmp/meson-build /tmp/meson-pkg/DEBIAN \
-                   /tmp/meson-pkg/usr/bin \
-                   /tmp/meson-pkg/usr/lib/python3/dist-packages
-          wget -q -O /tmp/meson.tar.gz \
-            "https://github.com/mesonbuild/meson/archive/refs/tags/${MESON_VERSION}.tar.gz"
-          tar -xf /tmp/meson.tar.gz -C /tmp/meson-build --strip-components=1
-
-          install -m 755 /tmp/meson-build/meson.py /tmp/meson-pkg/usr/bin/meson
-          cp -a /tmp/meson-build/mesonbuild \
-            /tmp/meson-pkg/usr/lib/python3/dist-packages/
-          printf '%s\n' \
-            'Package: meson' \
-            'Version: 1.4.2-0marble1' \
-            'Section: devel' \
-            'Priority: optional' \
-            'Architecture: all' \
-            'Depends: python3, ninja-build' \
-            'Maintainer: GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>' \
-            'Description: high productivity build system (Ubuntu 24.04 backport)' \
-            > /tmp/meson-pkg/DEBIAN/control
-          dpkg-deb --build /tmp/meson-pkg /tmp/meson_1.4.2-0marble1_all.deb
-          dpkg -i /tmp/meson_1.4.2-0marble1_all.deb
-
-      - name: Checkout
-        uses: actions/checkout@v4
 
       - name: Setup work dirs
         run: |
@@ -232,10 +180,8 @@ jobs:
             ccache-marble-${{ runner.os }}-${{ runner.arch }}-
             ccache-marble-
 
-      # One SRC_<PKG>_URL per package; build steps below never spell a URL out.
-      - name: Resolve source URLs
+      - name: Resolve firmware source
         run: |
-          # GitLab needs the project name in the path; others do not.
           src_url() {   # $1 = repo URL, $2 = ref
             case "$1" in
               *gitlab*) printf '%s/-/archive/%s/%s-%s.tar.gz\n' "$1" "$2" "$(basename "$1")" "$2" ;;
@@ -243,24 +189,9 @@ jobs:
             esac
           }
 
-          LSVER=$(dpkg-parsechangelog -l libssc/debian/changelog -SVersion | cut -d- -f1)
-          IIOVER=$(dpkg-parsechangelog -l iio-sensor-proxy-ssc/debian/changelog -SVersion | cut -d- -f1)
-
           {
             echo "SRC_FIRMWARE_URL=$(src_url "$SRC_FIRMWARE_REPO" "${SRC_FIRMWARE_REF:-$(cat firmware-xiaomi-marble/COMMIT)}")"
-            echo "SRC_LIBQMI_URL=$(src_url "$SRC_LIBQMI_REPO" "${SRC_LIBQMI_REF:-$(cat libqmi/COMMIT)}")"
-            echo "SRC_DEVSUPPORT_URL=$(src_url "$SRC_DEVSUPPORT_REPO" "$SRC_DEVSUPPORT_REF")"
-            echo "SRC_MODEMMANAGER_URL=$(src_url "$SRC_MODEMMANAGER_REPO" "${SRC_MODEMMANAGER_REF:-$(cat modemmanager/COMMIT)}")"
-            echo "SRC_LIBSSC_URL=$(src_url "$SRC_LIBSSC_REPO" "${SRC_LIBSSC_REF:-v$LSVER}")"
-            echo "SRC_IIO_URL=$(src_url "$SRC_IIO_REPO" "${SRC_IIO_REF:-$IIOVER}")"
-            echo "SRC_HEXAGONRPC_URL=$(src_url "$SRC_HEXAGONRPC_REPO" "${SRC_HEXAGONRPC_REF:-v0.4.0}")"
-            echo "SRC_LIBVA_URL=$(src_url "$SRC_LIBVA_REPO" "${SRC_LIBVA_REF:-main}")"
-            echo "SRC_SWCLOCK_URL=$(src_url "$(cat swclock-offset/URL)" "$(cat swclock-offset/COMMIT)")"
           } >> "$GITHUB_ENV"
-
-          # A wrong parameter shows up as a 404 in the next step, so print what
-          # each package is going to be fetched from.
-          grep '^SRC_.*_URL=' "$GITHUB_ENV" | sort
 
       # firmware: overlay debian/ onto the pinned firmware fork snapshot.
       - name: "Build: firmware-xiaomi-marble"
@@ -278,10 +209,7 @@ jobs:
       # libqmi: pin 1.39.1 for the QMI_LOC TLVs and ModemManager's >= 1.37.95.
       - name: "Build: libqmi"
         run: |
-          wget -c -q -O "$RUNNER_TEMP/build/libqmi.tar.gz" "$SRC_LIBQMI_URL"
-          mkdir -p "$RUNNER_TEMP/build/libqmi"
-          tar -xf "$RUNNER_TEMP/build/libqmi.tar.gz" -C "$RUNNER_TEMP/build/libqmi" --strip-components=1
-          cp -a libqmi/debian "$RUNNER_TEMP/build/libqmi/debian"
+          .github/scripts/prepare-source.sh libqmi "$RUNNER_TEMP/build/libqmi"
           cd "$RUNNER_TEMP/build/libqmi"
           dpkg-buildpackage -b -us -uc
           dpkg -i "$RUNNER_TEMP/build"/libqmi-glib5_*.deb "$RUNNER_TEMP/build"/libqmi-glib-dev_*.deb \
@@ -290,10 +218,7 @@ jobs:
 
       - name: "Build: swclock-offset"
         run: |
-          mkdir -p "$RUNNER_TEMP/build/swclock-offset"
-          wget -q -O "$RUNNER_TEMP/build/swclock-offset.tar.gz" "$SRC_SWCLOCK_URL"
-          tar -xf "$RUNNER_TEMP/build/swclock-offset.tar.gz" -C "$RUNNER_TEMP/build/swclock-offset" --strip-components=1
-          cp -a swclock-offset/debian "$RUNNER_TEMP/build/swclock-offset/debian"
+          .github/scripts/prepare-source.sh swclock-offset "$RUNNER_TEMP/build/swclock-offset"
           cd "$RUNNER_TEMP/build/swclock-offset"
           dpkg-buildpackage -b -us -uc
           cp "$RUNNER_TEMP/build"/swclock-offset_*_all.deb "$GITHUB_WORKSPACE/out/"
@@ -301,9 +226,7 @@ jobs:
       # Keep the source's debian/; marble-imsctl needs libqmi 1.39.1 built above.
       - name: "Build: marble-device-support"
         run: |
-          wget -c -q -O "$RUNNER_TEMP/build/marble-device-support.tar.gz" "$SRC_DEVSUPPORT_URL"
-          mkdir -p "$RUNNER_TEMP/build/marble-device-support"
-          tar -xf "$RUNNER_TEMP/build/marble-device-support.tar.gz" -C "$RUNNER_TEMP/build/marble-device-support" --strip-components=1
+          .github/scripts/prepare-source.sh marble-device-support "$RUNNER_TEMP/build/marble-device-support"
           cd "$RUNNER_TEMP/build/marble-device-support"
           dpkg-buildpackage -b -us -uc
           cp "$RUNNER_TEMP/build"/marble-device-support_*.deb "$GITHUB_WORKSPACE/out/"
@@ -323,33 +246,16 @@ jobs:
       # libfprint: Debian overlay adding the marble_fpc platform reader driver.
       - name: "Build: libfprint"
         run: |
-          mkdir -p "$RUNNER_TEMP/build/libfprint/src"
-          cd "$RUNNER_TEMP/build/libfprint"
-          while read -r digest archive; do
-            case "$archive" in
-              *.orig.tar.*)    pool="$SRC_LIBFPRINT_ORIG_POOL" ;;
-              *.debian.tar.*)  pool="$SRC_LIBFPRINT_DEBIAN_POOL" ;;
-              *) echo "::error::unsupported libfprint source archive: $archive"; exit 1 ;;
-            esac
-            wget -q -O "$archive" "$pool/$archive"
-          done < "$GITHUB_WORKSPACE/libfprint/SHA256SUMS"
-          sha256sum -c "$GITHUB_WORKSPACE/libfprint/SHA256SUMS"
-          tar -xf libfprint_*.orig.tar.* -C src --strip-components=1
-          tar -xf libfprint_*.debian.tar.xz -C src
-          cp -a "$GITHUB_WORKSPACE/libfprint/debian/." src/debian/
-          cd src
+          .github/scripts/prepare-source.sh libfprint "$RUNNER_TEMP/build/libfprint/src"
+          cd "$RUNNER_TEMP/build/libfprint/src"
           DEB_BUILD_PROFILES=nocheck dpkg-buildpackage -B -us -uc
           cp ../libfprint-2-2_*.deb ../libfprint-2-dev_*.deb ../gir1.2-fprint-2.0_*.deb \
              "$GITHUB_WORKSPACE/out/"
 
       - name: "Build: modemmanager"
         run: |
-          wget -c -q -O "$RUNNER_TEMP/build/mm.tar.gz" "$SRC_MODEMMANAGER_URL"
-          mkdir -p "$RUNNER_TEMP/build/mm"
-          tar -xf "$RUNNER_TEMP/build/mm.tar.gz" -C "$RUNNER_TEMP/build/mm" --strip-components=1
+          .github/scripts/prepare-source.sh modemmanager "$RUNNER_TEMP/build/mm"
           cd "$RUNNER_TEMP/build/mm"
-          # 3.0 (quilt): dpkg-source applies debian/patches inside dpkg-buildpackage.
-          cp -a "$GITHUB_WORKSPACE/modemmanager/debian" debian
           dpkg-buildpackage -b -us -uc
           cp "$RUNNER_TEMP/build"/modemmanager-marble_*.deb "$RUNNER_TEMP/build"/libmm-glib0_*.deb \
              "$RUNNER_TEMP/build"/libmm-glib-dev_*.deb "$RUNNER_TEMP/build"/gir1.2-modemmanager-*.deb \
@@ -357,27 +263,15 @@ jobs:
 
       - name: "Build: callaudiod"
         run: |
-          mkdir -p "$RUNNER_TEMP/build/callaudiod/src"
-          cd "$RUNNER_TEMP/build/callaudiod"
-          while read -r digest archive; do
-            wget -q -O "$archive" "$SRC_CALLAUDIOD_POOL/$archive"
-          done < "$GITHUB_WORKSPACE/callaudiod/SHA256SUMS"
-          sha256sum -c "$GITHUB_WORKSPACE/callaudiod/SHA256SUMS"
-          tar -xf callaudiod_*.orig.tar.bz2 -C src --strip-components=1
-          tar -xf callaudiod_*.debian.tar.xz -C src
-          cp -a "$GITHUB_WORKSPACE/callaudiod/debian/." src/debian/
-          cd src
+          .github/scripts/prepare-source.sh callaudiod "$RUNNER_TEMP/build/callaudiod/src"
+          cd "$RUNNER_TEMP/build/callaudiod/src"
           dpkg-buildpackage -B -us -uc
           cp ../callaudiod_*.deb "$GITHUB_WORKSPACE/out/"
 
       # libssc: overlay debian/ onto the upstream tag snapshot.
       - name: "Build: libssc"
         run: |
-          wget -c -q -O "$RUNNER_TEMP/build/libssc.tar.gz" "$SRC_LIBSSC_URL"
-          mkdir -p "$RUNNER_TEMP/build/libssc"
-          tar -xf "$RUNNER_TEMP/build/libssc.tar.gz" -C "$RUNNER_TEMP/build/libssc" --strip-components=1
-
-          cp -a libssc/debian "$RUNNER_TEMP/build/libssc/debian"
+          .github/scripts/prepare-source.sh libssc "$RUNNER_TEMP/build/libssc"
           cd "$RUNNER_TEMP/build/libssc"
           dpkg-buildpackage -b -us -uc
           cp "$RUNNER_TEMP/build"/*.deb "$GITHUB_WORKSPACE/out/"
@@ -390,11 +284,7 @@ jobs:
       # iio-sensor-proxy-ssc: upstream 3.9 with SSC support, replaces iio-sensor-proxy.
       - name: "Build: iio-sensor-proxy-ssc"
         run: |
-          wget -c -q -O "$RUNNER_TEMP/build/iio.tar.gz" "$SRC_IIO_URL"
-          mkdir -p "$RUNNER_TEMP/build/iio"
-          tar -xf "$RUNNER_TEMP/build/iio.tar.gz" -C "$RUNNER_TEMP/build/iio" --strip-components=1
-
-          cp -a iio-sensor-proxy-ssc/debian "$RUNNER_TEMP/build/iio/debian"
+          .github/scripts/prepare-source.sh iio-sensor-proxy-ssc "$RUNNER_TEMP/build/iio"
           cd "$RUNNER_TEMP/build/iio"
           dpkg-buildpackage -b -us -uc
           cp "$RUNNER_TEMP/build"/*.deb "$GITHUB_WORKSPACE/out/"
@@ -402,10 +292,7 @@ jobs:
       # Build the daemon that serves the precompiled Marble sensor registry.
       - name: "Build: hexagonrpc"
         run: |
-          wget -c -q -O "$RUNNER_TEMP/build/hexagonrpc.tar.gz" "$SRC_HEXAGONRPC_URL"
-          mkdir -p "$RUNNER_TEMP/build/hexagonrpc"
-          tar -xf "$RUNNER_TEMP/build/hexagonrpc.tar.gz" -C "$RUNNER_TEMP/build/hexagonrpc" --strip-components=1
-          cp -a "$GITHUB_WORKSPACE/hexagonrpc/debian" "$RUNNER_TEMP/build/hexagonrpc/debian"
+          .github/scripts/prepare-source.sh hexagonrpc "$RUNNER_TEMP/build/hexagonrpc"
           cd "$RUNNER_TEMP/build/hexagonrpc"
           dpkg-buildpackage -b -us -uc
           cp "$RUNNER_TEMP/build"/hexagonrpcd_*.deb \
@@ -417,9 +304,7 @@ jobs:
       # provides the msm_drv_video.so alias.
       - name: "Build: libva-v4l2-iris"
         run: |
-          wget -c -q -O "$RUNNER_TEMP/build/libva-v4l2.tar.gz" "$SRC_LIBVA_URL"
-          mkdir -p "$RUNNER_TEMP/build/libva-v4l2"
-          tar -xf "$RUNNER_TEMP/build/libva-v4l2.tar.gz" -C "$RUNNER_TEMP/build/libva-v4l2" --strip-components=1
+          .github/scripts/prepare-source.sh libva-v4l2-iris "$RUNNER_TEMP/build/libva-v4l2"
           cd "$RUNNER_TEMP/build/libva-v4l2"
           dpkg-buildpackage -b -us -uc
           cp "$RUNNER_TEMP/build"/libva-v4l2-iris_*.deb "$GITHUB_WORKSPACE/out/"
@@ -460,7 +345,7 @@ jobs:
       cancel-in-progress: false
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download DEBs
         uses: actions/download-artifact@v8

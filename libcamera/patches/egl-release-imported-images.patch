@@ -1,0 +1,108 @@
+Subject: [PATCH] libcamera: egl: Remove `eGLImage::image_`
+Author: Gianfranco Mariotti
+Origin: upstream, https://git.libcamera.org/libcamera/libcamera.git/commit/?id=b4ca5e6ff872fc30cd2c3b5128f66675fed372ab
+Bug: https://gitlab.freedesktop.org/camera/libcamera/-/work_items/322
+
+The GL texture takes a reference to the imported image. Release the EGL
+handle immediately so closing a stream releases its DMA buffers.
+
+diff --git a/include/libcamera/internal/egl.h b/include/libcamera/internal/egl.h
+index 8a2d96d..0ad2320 100644
+--- a/include/libcamera/internal/egl.h
++++ b/include/libcamera/internal/egl.h
+@@ -88,7 +88,6 @@ public:
+ 	GLenum texture_unit_; /**< Texture unit associated with this image eg (GL_TEXTURE0) */
+ 	GLuint texture_; /**< OpenGL texture object ID */
+ 	GLuint fbo_; /**< OpenGL frame buffer object ID */
+-	EGLImageKHR image_; /**< EGL Image handle */
+ 
+ private:
+ 	LIBCAMERA_DISABLE_COPY_AND_MOVE(eGLImage)
+@@ -104,7 +103,6 @@ public:
+ 
+ 	int createInputDMABufTexture2D(eGLImage &eglImage, int fd);
+ 	int createOutputDMABufTexture2D(eGLImage &eglImage, int fd);
+-	void destroyDMABufTexture(eGLImage &eglImage);
+ 	void createTexture2D(eGLImage &eglImage, GLint format, uint32_t width, uint32_t height, void *data);
+ 
+ 	void pushEnv(std::vector<std::string> &shaderEnv, const char *str);
+diff --git a/src/libcamera/egl.cpp b/src/libcamera/egl.cpp
+index 5b9bbf4..f659294 100644
+--- a/src/libcamera/egl.cpp
++++ b/src/libcamera/egl.cpp
+@@ -112,8 +112,6 @@ void eGL::syncOutput()
+  */
+ int eGL::createDMABufTexture2D(eGLImage &eglImage, int fd, bool output)
+ {
+-	int ret = 0;
+-
+ 	ASSERT(tid_ == Thread::currentId());
+ 
+ 	// clang-format off
+@@ -130,14 +128,13 @@ int eGL::createDMABufTexture2D(eGLImage &eglImage, int fd, bool output)
+ 	};
+ 	// clang-format on
+ 
+-	eglImage.image_ = eglCreateImageKHR(display_, EGL_NO_CONTEXT,
+-					    EGL_LINUX_DMA_BUF_EXT,
+-					    NULL, image_attrs);
++	EGLImageKHR image = eglCreateImageKHR(display_, EGL_NO_CONTEXT,
++					      EGL_LINUX_DMA_BUF_EXT,
++					      NULL, image_attrs);
+ 
+-	if (eglImage.image_ == EGL_NO_IMAGE_KHR) {
++	if (image == EGL_NO_IMAGE_KHR) {
+ 		LOG(eGL, Error) << "eglCreateImageKHR fail";
+-		ret = -ENODEV;
+-		goto done;
++		return -ENODEV;
+ 	}
+ 
+ 	// Bind texture unit and texture
+@@ -145,7 +142,8 @@ int eGL::createDMABufTexture2D(eGLImage &eglImage, int fd, bool output)
+ 	glBindTexture(GL_TEXTURE_2D, eglImage.texture_);
+ 
+ 	// Generate texture with filter semantics
+-	glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, eglImage.image_);
++	glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
++	eglDestroyImageKHR(display_, image);
+ 
+ 	// Nearest filtering
+ 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+@@ -163,13 +161,11 @@ int eGL::createDMABufTexture2D(eGLImage &eglImage, int fd, bool output)
+ 		GLenum err = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+ 		if (err != GL_FRAMEBUFFER_COMPLETE) {
+ 			LOG(eGL, Error) << "glFrameBufferTexture2D error " << err;
+-			eglDestroyImageKHR(display_, eglImage.image_);
+-			ret = -ENODEV;
+-			goto done;
++			return -ENODEV;
+ 		}
+ 	}
+-done:
+-	return ret;
++
++	return 0;
+ }
+ 
+ /**
+@@ -209,19 +205,6 @@ int eGL::createOutputDMABufTexture2D(eGLImage &eglImage, int fd)
+ 	return createDMABufTexture2D(eglImage, fd, true);
+ }
+ 
+-/**
+- * \brief Destroy a DMA-BUF texture's EGL image
+- * \param[in,out] eglImage EGL image to destroy
+- *
+- * Destroys the EGL image associated with a DMA-BUF texture. The OpenGL
+- * texture and framebuffer objects are destroyed separately in the
+- * eGLImage destructor.
+- */
+-void eGL::destroyDMABufTexture(eGLImage &eglImage)
+-{
+-	eglDestroyImage(display_, std::exchange(eglImage.image_, EGL_NO_IMAGE_KHR));
+-}
+-
+ /**
+  * \brief Create a 2D texture from a memory buffer
+  * \param[in,out] eglImage EGL image to associate with the texture

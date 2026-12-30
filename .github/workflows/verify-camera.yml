@@ -1,0 +1,80 @@
+name: Verify published OBS camera packages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  targets:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.targets.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: targets
+        env:
+          OBS_PROJECT: ${{ vars.OBS_PROJECT }}
+        run: |
+          : "${OBS_PROJECT:?Set the OBS_PROJECT Actions variable to the full OBS project name}"
+          matrix=$(jq -ce '
+            .packages as $common | .targets | to_entries | map({
+              target: .key, image: .value.image, repository: .value.repository,
+              packages: ($common + .value.packages
+                | map(select(startswith("libcamera") or endswith("-libcamera"))) | join(" "))
+            })' .obs/targets.json)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  verify:
+    name: Verify camera on ${{ matrix.target }}
+    needs: targets
+    runs-on: ubuntu-24.04-arm
+    container: ${{ matrix.image }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.targets.outputs.matrix) }}
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install verification tools
+        run: |
+          test "$(dpkg --print-architecture)" = arm64
+          apt-get --error-on=any update
+          apt-get install -y --no-install-recommends ca-certificates curl git python3 gstreamer1.0-tools
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install camera packages from the signed OBS index and check plugins
+        shell: bash
+        env:
+          OBS_PROJECT: ${{ vars.OBS_PROJECT }}
+          REPOSITORY: ${{ matrix.repository }}
+          PACKAGES: ${{ matrix.packages }}
+        run: |
+          url="https://download.opensuse.org/repositories/${OBS_PROJECT//:/:\/}/$REPOSITORY/"
+          curl -fsSL --proto '=https' --retry 3 "${url}Release.key" -o /tmp/obs.asc
+          echo "deb [arch=arm64 signed-by=/tmp/obs.asc] $url /" > /tmp/obs.list
+
+          # Resolve camera packages only against OBS, then use distro sources for dependencies.
+          mkdir -p /tmp/obs-lists/partial /tmp/camera-debs
+          obs_apt=(apt-get -o Dir::Etc::sourcelist=/tmp/obs.list -o Dir::Etc::sourceparts=-
+                   -o Dir::State::lists=/tmp/obs-lists -o Acquire::Retries=3)
+          "${obs_apt[@]}" --error-on=any update
+          read -ra packages <<< "$PACKAGES"
+          (cd /tmp/camera-debs && "${obs_apt[@]}" download "${packages[@]/%/:arm64}")
+          apt-get install -y --no-install-recommends /tmp/camera-debs/*.deb
+          for deb in /tmp/camera-debs/*.deb; do
+            package=$(dpkg-deb -f "$deb" Package)
+            version=$(dpkg-deb -f "$deb" Version)
+            if [[ $(dpkg-query -W -f='${Version}' "$package") != "$version" ]]; then
+              echo "::error::Expected $package $version from $url" >&2
+              exit 1
+            fi
+          done
+          version=$(dpkg-deb -f /tmp/camera-debs/libcamera-ipa_*.deb Version)
+          sh libcamera/verify.sh "$version" /tmp/verify

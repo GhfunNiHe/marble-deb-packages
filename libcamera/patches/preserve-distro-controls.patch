@@ -1,0 +1,30 @@
+Subject: [PATCH] build: preserve default architecture controls with reduced pipelines
+
+The distro packages enable the default architecture pipelines. Preserve their
+public controls even when building only the marble, UVC and test pipelines on
+Ubuntu 24.04, where Raspberry Pi build dependencies are unavailable.
+
+Origin: Marble Linux packaging
+Forwarded: not-needed
+
+--- a/meson.build
++++ b/meson.build
+@@ -231,7 +231,18 @@
+ # Utilities are parsed first to provide support for other components.
+ subdir('utils')
+ 
++# Keep the distribution's default public controls when selecting fewer pipelines.
++build_pipelines = pipelines
++pipelines = []
++foreach pipeline, archs : pipelines_support
++    if host_machine.cpu_family() in archs or 'any' in archs
++        pipelines += pipeline
++    elif get_option('test') and 'test' in archs
++        pipelines += pipeline
++    endif
++endforeach
+ subdir('include')
++pipelines = build_pipelines
+ subdir('src')
+ 
+ # The documentation and test components are optional and can be disabled

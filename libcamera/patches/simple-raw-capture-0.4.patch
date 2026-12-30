@@ -1,0 +1,83 @@
+Subject: [PATCH] pipeline: simple: bypass the CPU ISP for a CAMSS RAW stream
+
+The 0.4 pipeline records capture formats but only offers ISP output
+formats to applications. Use the discrete capture sizes for a single
+RAW request, preserving the device stride. Leave multi-stream and
+processed configurations on the existing path.
+
+Origin: backport, libcamera v0.7.0 src/libcamera/pipeline/simple/simple.cpp
+Forwarded: not-needed
+
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -36,6 +36,7 @@
+ #include "libcamera/internal/converter.h"
+ #include "libcamera/internal/delayed_controls.h"
+ #include "libcamera/internal/device_enumerator.h"
++#include "libcamera/internal/formats.h"
+ #include "libcamera/internal/media_device.h"
+ #include "libcamera/internal/pipeline_handler.h"
+ #include "libcamera/internal/software_isp/software_isp.h"
+@@ -1047,6 +1048,11 @@
+ 		.grownBy(supportedSizes.min);
+ }
+ 
++static bool isRaw(PixelFormat format)
++{
++	return PixelFormatInfo::info(format).colourEncoding == PixelFormatInfo::ColourEncodingRAW;
++}
++
+ } /* namespace */
+ 
+ CameraConfiguration::Status SimpleCameraConfiguration::validate()
+@@ -1154,17 +1160,25 @@
+ 		auto it = std::find(pipeConfig_->outputFormats.begin(),
+ 				    pipeConfig_->outputFormats.end(),
+ 				    cfg.pixelFormat);
++		const bool raw = config_.size() == 1 && data_->isCamss() &&
++				 cfg.pixelFormat == pipeConfig_->captureFormat &&
++				 isRaw(cfg.pixelFormat);
+ 		if (it == pipeConfig_->outputFormats.end())
+ 			it = pipeConfig_->outputFormats.begin();
+ 
+-		PixelFormat pixelFormat = *it;
++		PixelFormat pixelFormat = raw ? pipeConfig_->captureFormat : *it;
+ 		if (cfg.pixelFormat != pixelFormat) {
+ 			LOG(SimplePipeline, Debug) << "Adjusting pixel format";
+ 			cfg.pixelFormat = pixelFormat;
+ 			status = Adjusted;
+ 		}
+ 
+-		if (!pipeConfig_->outputSizes.contains(cfg.size)) {
++		if (raw) {
++			if (cfg.size != pipeConfig_->captureSize) {
++				cfg.size = pipeConfig_->captureSize;
++				status = Adjusted;
++			}
++		} else if (!pipeConfig_->outputSizes.contains(cfg.size)) {
+ 			Size adjustedSize = pipeConfig_->captureSize;
+ 			/*
+ 			 * The converter (when present) may not be able to output
+@@ -1237,10 +1251,19 @@
+ 	/* Create the formats map. */
+ 	std::map<PixelFormat, std::vector<SizeRange>> formats;
+ 
++	/* 0.4 can bypass conversion for a single stream only. */
++	const bool raw = data->isCamss() && roles.size() == 1 && roles.front() == StreamRole::Raw;
+ 	for (const SimpleCameraData::Configuration &cfg : data->configs_) {
+-		for (PixelFormat format : cfg.outputFormats)
+-			formats[format].push_back(cfg.outputSizes);
+-	}
++		if (raw) {
++			if (isRaw(cfg.captureFormat))
++				formats[cfg.captureFormat].push_back(cfg.captureSize);
++		} else {
++			for (PixelFormat format : cfg.outputFormats)
++				formats[format].push_back(cfg.outputSizes);
++		}
++	}
++	if (formats.empty())
++		return nullptr;
+ 
+ 	/* Sort the sizes and merge any consecutive overlapping ranges. */
+ 	for (auto &[format, sizes] : formats) {

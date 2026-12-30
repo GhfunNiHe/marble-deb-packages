@@ -1,0 +1,32 @@
+Description: Export SDCP host keys at the protocol's fixed width
+ BN_num_bytes excludes leading zero bytes. Use OpenSSL's padded export
+ so valid keys are always serialized to the expected size. Oversized
+ values still cause an export error.
+Origin: vendor
+Forwarded: no
+Reference: https://docs.openssl.org/3.0/man3/BN_bn2bin/
+--- a/libfprint/fpi-sdcp.c
++++ b/libfprint/fpi-sdcp.c
+@@ -725,5 +725,5 @@
+   g_autoptr(BIGNUM) priv_bn = NULL;
+   g_autofree guint8 *priv = NULL;
+-  gsize priv_len = 0;
++  const int priv_len = FPI_SDCP_PRIVATE_KEY_SIZE;
+
+   g_assert_nonnull (pkey);
+@@ -736,14 +736,6 @@
+     }
+
+-  priv_len = BN_num_bytes (priv_bn);
+-  if (priv_len != FPI_SDCP_PRIVATE_KEY_SIZE)
+-    {
+-      g_propagate_error (error, fpi_sdcp_error_new_msg (FP_DEVICE_ERROR_GENERAL,
+-                                                        "Unexpected private key size"));
+-      return NULL;
+-    }
+-
+   priv = g_malloc0 (priv_len);
+-  if (!BN_bn2bin (priv_bn, priv))
++  if (BN_bn2binpad (priv_bn, priv, priv_len) != priv_len)
+     {
+       g_propagate_error (error, fpi_sdcp_error_new_msg (FP_DEVICE_ERROR_GENERAL,

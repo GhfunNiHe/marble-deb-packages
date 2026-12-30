@@ -1,0 +1,76 @@
+Subject: [PATCH] pipeline: simple: apply fixed frame intervals on CAMSS
+
+libcamera 0.2.0 and 0.4.0 have no shared RAW and processed request
+tracker. Publish the applied duration alongside SensorTimestamp, before
+handing the buffer to the converter. Restore the default on allocation
+failure as well as stop(), which handles later startup failures.
+
+Origin: vendor, marble-deb 0a3de44 and eeb31ef
+Forwarded: no
+
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -869,7 +869,13 @@
+ 	}
+ 
+-	if (request)
++	if (request) {
+ 		request->metadata().set(controls::SensorTimestamp,
+ 					buffer->metadata().timestamp);
++		if (frameDurationUs_) {
++			request->metadata().set(controls::FrameDuration, frameDurationUs_);
++			request->metadata().set(controls::FrameDurationLimits,
++						{ frameDurationUs_, frameDurationUs_ });
++		}
++	}
+ 
+ 	/*
+@@ -1231,4 +1237,18 @@
+ 	}
+ 
++	/* Older simple pipelines don't otherwise query the active sensor mode. */
++	if (data->isCamss()) {
++		IPACameraSensorInfo info;
++		data->lineDurationUs_ = 0;
++		if (!data->sensor_->sensorInfo(&info))
++			data->configureFrameDuration(info);
++
++		if (!data->lineDurationUs_ && data->controlInfo_.count(&controls::FrameDurationLimits)) {
++			ControlInfoMap::Map map(data->controlInfo_.begin(), data->controlInfo_.end());
++			map.erase(&controls::FrameDurationLimits);
++			data->controlInfo_ = ControlInfoMap(std::move(map), controls::controls);
++		}
++	}
++
+ 	/* Configure the converter if needed. */
+ 	std::vector<std::reference_wrapper<StreamConfiguration>> outputCfgs;
+@@ -1273,5 +1293,5 @@
+ }
+ 
+-int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlList *controls)
++int SimplePipelineHandler::start(Camera *camera, const ControlList *controls)
+ {
+ 	SimpleCameraData *data = cameraData(camera);
+@@ -1285,4 +1305,10 @@
+ 			<< pad->entity()->name() << " in use";
+ 		return -EBUSY;
++	}
++
++	ret = data->setFrameDuration(controls);
++	if (ret) {
++		releasePipeline(data);
++		return ret;
+ 	}
+ 
+@@ -1300,4 +1326,5 @@
+ 	}
+ 	if (ret < 0) {
++		data->resetFrameDuration();
+ 		releasePipeline(data);
+ 		return ret;
+@@ -1336,4 +1363,5 @@
+ 
+ 	video->streamOff();
++	data->resetFrameDuration();
+ 	video->releaseBuffers();
+ 

@@ -31,8 +31,8 @@ Description: Firmware for Xiaomi POCO F5 / Redmi Note 12 Turbo (marble)
  .
  btqca asks for the wcn-prefixed Bluetooth names on WCN6855
  (drivers/bluetooth/btqca.c: "qca/wcnhpbtfw%02x.tlv" and "wcnhpnv..."),
- while the upstream tree only ships qca/hp*. debian/rules creates those
- links, which is the only place the names are adapted.
+ while the upstream tree only ships qca/hp*. The package includes both
+ names as aliases.
  .
  Proprietary firmware (c) Qualcomm Technologies, Inc. and Xiaomi Inc.
  Device redistribution only.

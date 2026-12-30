@@ -1,0 +1,29 @@
+#!/usr/bin/make -f
+
+include /usr/share/dpkg/architecture.mk
+include /usr/share/dpkg/buildflags.mk
+
+src = spa/plugins/libcamera
+build = debian/build
+plugin = libspa-libcamera.so
+flags = -fPIC -fvisibility=hidden -pthread -fno-strict-aliasing -fno-strict-overflow \
+        -Ispa/include -Ispa/include-private $(shell pkg-config --cflags libcamera)
+
+%:
+	dh $@ --buildsystem=none
+
+override_dh_auto_build:
+	mkdir -p $(build)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(flags) -std=gnu11 -c $(src)/libcamera.c -o $(build)/libcamera.o
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(flags) -std=c++20 $(LDFLAGS) -shared -Wl,-z,defs \
+		-o $(build)/$(plugin) $(build)/libcamera.o $(src)/libcamera-manager.cpp \
+		$(src)/libcamera-device.cpp $(src)/libcamera-source.cpp $$(pkg-config --libs libcamera)
+	readelf -d $(build)/$(plugin) | grep -F '[libcamera.so.0.8]'
+	readelf -d $(build)/$(plugin) | grep -F '[libcamera-base.so.0.8]'
+
+override_dh_auto_install:
+	install -Dm644 $(build)/$(plugin) \
+		debian/libspa-0.2-libcamera/usr/lib/$(DEB_HOST_MULTIARCH)/spa-0.2/libcamera/$(plugin)
+
+execute_after_dh_shlibdeps:
+	grep -E '^shlibs:Depends=.*libcamera0\.8 \(>=' debian/libspa-0.2-libcamera.substvars

@@ -1,0 +1,221 @@
+Subject: [PATCH] pipeline: simple: retire CPU ISP work before releasing buffers
+
+libcamera 0.4.0 has no per-receiver Thread::dispatchMessages(). Bind
+worker callbacks to one Object per streaming session. After disconnecting
+capture, queue worker exit behind pending frames and destroy the receiver
+before stopping the IPA. Its queued callbacks cannot outlive their buffers.
+Cancel all remaining requests in order, including those submitted to the
+worker. A failed CPU mapping must also return both buffers.
+
+Origin: vendor, marble-deb f2500ba and 0ece536
+Forwarded: no
+
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -233,7 +233,6 @@
+ 			 V4L2Subdevice::Whence whence,
+ 			 Transform transform = Transform::Identity);
+ 	void imageBufferReady(FrameBuffer *buffer);
+-	void clearIncompleteRequests();
+ 
+ 	unsigned int streamIndex(const Stream *stream) const
+ 	{
+@@ -550,21 +549,7 @@
+ 				<< "Failed to create software ISP, disabling software debayering";
+ 			swIsp_.reset();
+ 		} else {
+-			/*
+-			 * The inputBufferReady signal is emitted from the soft ISP thread,
+-			 * and needs to be handled in the pipeline handler thread. Signals
+-			 * implement queued delivery, but this works transparently only if
+-			 * the receiver is bound to the target thread. As the
+-			 * SimpleCameraData class doesn't inherit from the Object class, it
+-			 * is not bound to any thread, and the signal would be delivered
+-			 * synchronously. Instead, connect the signal to a lambda function
+-			 * bound explicitly to the pipe, which is bound to the pipeline
+-			 * handler thread. The function then simply forwards the call to
+-			 * conversionInputDone().
+-			 */
+-			swIsp_->inputBufferReady.connect(pipe, [this](FrameBuffer *buffer) {
+-				this->conversionInputDone(buffer);
+-			});
++			swIsp_->inputBufferReady.connect(this, &SimpleCameraData::conversionInputDone);
+ 			swIsp_->outputBufferReady.connect(this, &SimpleCameraData::conversionOutputDone);
+ 			swIsp_->ispStatsReady.connect(this, &SimpleCameraData::ispStatsReady);
+ 			swIsp_->setSensorControls.connect(this, &SimpleCameraData::setSensorControls);
+@@ -958,14 +943,6 @@
+ 	/* Otherwise simply complete the request. */
+ 	pipe->completeBuffer(request, buffer);
+ 	pipe->completeRequest(request);
+-}
+-
+-void SimpleCameraData::clearIncompleteRequests()
+-{
+-	while (!conversionQueue_.empty()) {
+-		pipe()->cancelRequest(conversionQueue_.front().request);
+-		conversionQueue_.pop();
+-	}
+ }
+ 
+ void SimpleCameraData::conversionInputDone(FrameBuffer *buffer)
+@@ -1502,6 +1479,8 @@
+ 	SimpleCameraData *data = cameraData(camera);
+ 	V4L2VideoDevice *video = data->video_;
+ 
++	video->bufferReady.disconnect(data, &SimpleCameraData::imageBufferReady);
++
+ 	if (data->useConversion_) {
+ 		if (data->converter_)
+ 			data->converter_->stop();
+@@ -1513,9 +1492,10 @@
+ 	data->resetFrameDuration();
+ 	video->releaseBuffers();
+ 
+-	video->bufferReady.disconnect(data, &SimpleCameraData::imageBufferReady);
+-
+-	data->clearIncompleteRequests();
++	data->conversionQueue_ = {};
++	while (!data->queuedRequests_.empty())
++		cancelRequest(data->queuedRequests_.front());
++
+ 	data->conversionBuffers_.clear();
+ 
+ 	releasePipeline(data);
+--- a/include/libcamera/internal/software_isp/software_isp.h
++++ b/include/libcamera/internal/software_isp/software_isp.h
+@@ -18,6 +18,7 @@
+ 
+ #include <libcamera/base/class.h>
+ #include <libcamera/base/log.h>
++#include <libcamera/base/object.h>
+ #include <libcamera/base/signal.h>
+ #include <libcamera/base/thread.h>
+ 
+@@ -89,12 +90,10 @@
+ private:
+ 	void saveIspParams();
+ 	void setSensorCtrls(const ControlList &sensorControls);
+-	void statsReady(uint32_t frame, uint32_t bufferId);
+-	void inputReady(FrameBuffer *input);
+-	void outputReady(FrameBuffer *output);
+ 
+ 	std::unique_ptr<DebayerCpu> debayer_;
+ 	Thread ispWorkerThread_;
++	std::unique_ptr<Object> callbacks_;
+ 	SharedMemObject<DebayerParams> sharedParams_;
+ 	DebayerParams debayerParams_;
+ 	DmaBufAllocator dmaHeap_;
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -103,11 +103,8 @@
+ 		LOG(SoftwareIsp, Error) << "Failed to create SwStatsCpu object";
+ 		return;
+ 	}
+-	stats->statsReady.connect(this, &SoftwareIsp::statsReady);
+ 
+ 	debayer_ = std::make_unique<DebayerCpu>(std::move(stats));
+-	debayer_->inputBufferReady.connect(this, &SoftwareIsp::inputReady);
+-	debayer_->outputBufferReady.connect(this, &SoftwareIsp::outputReady);
+ 
+ 	ipa_ = IPAManager::createIPA<ipa::soft::IPAProxySoft>(pipe, 0, 0);
+ 	if (!ipa_) {
+@@ -324,6 +321,18 @@
+ 	if (ret)
+ 		return ret;
+ 
++	/* Deliver this stream's worker callbacks on the pipeline thread. */
++	callbacks_ = std::make_unique<Object>();
++	debayer_->inputBufferReady.connect(callbacks_.get(), [this](FrameBuffer *input) {
++		inputBufferReady.emit(input);
++	});
++	debayer_->outputBufferReady.connect(callbacks_.get(), [this](FrameBuffer *output) {
++		outputBufferReady.emit(output);
++	});
++	debayer_->statsReady().connect(callbacks_.get(), [this](uint32_t frame, uint32_t id) {
++		ispStatsReady.emit(frame, id);
++	});
++
+ 	ispWorkerThread_.start();
+ 	return 0;
+ }
+@@ -333,9 +342,13 @@
+  */
+ void SoftwareIsp::stop()
+ {
+-	ispWorkerThread_.exit();
++	if (!ispWorkerThread_.isRunning())
++		return;
++
++	/* Queue exit behind outstanding work, then drop undelivered callbacks. */
++	debayer_->invokeMethod(&DebayerCpu::stop, ConnectionTypeQueued);
+ 	ispWorkerThread_.wait();
+-
++	callbacks_.reset();
+ 	ipa_->stop();
+ }
+ 
+@@ -362,19 +375,4 @@
+ 	setSensorControls.emit(sensorControls);
+ }
+ 
+-void SoftwareIsp::statsReady(uint32_t frame, uint32_t bufferId)
+-{
+-	ispStatsReady.emit(frame, bufferId);
+-}
+-
+-void SoftwareIsp::inputReady(FrameBuffer *input)
+-{
+-	inputBufferReady.emit(input);
+-}
+-
+-void SoftwareIsp::outputReady(FrameBuffer *output)
+-{
+-	outputBufferReady.emit(output);
+-}
+-
+ } /* namespace libcamera */
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -38,6 +38,8 @@
+ 	strideAndFrameSize(const PixelFormat &outputFormat, const Size &size);
+ 	void process(uint32_t frame, FrameBuffer *input, FrameBuffer *output, DebayerParams params);
+ 	SizeRange sizes(PixelFormat inputFormat, const Size &inputSize);
++	void stop();
++	Signal<uint32_t, uint32_t> &statsReady() { return stats_->statsReady; }
+ 
+ 	/**
+ 	 * \brief Get the file descriptor for the statistics
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -16,6 +16,8 @@
+ #include <time.h>
+ 
+ #include <linux/dma-buf.h>
++
++#include <libcamera/base/thread.h>
+ 
+ #include <libcamera/formats.h>
+ 
+@@ -762,6 +764,10 @@
+ 	if (!in.isValid() || !out.isValid()) {
+ 		LOG(Debayer, Error) << "mmap-ing buffer(s) failed";
+ 		metadata.status = FrameMetadata::FrameError;
++		metadata.planes()[0].bytesused = 0;
++		dmaSyncers.clear();
++		outputBufferReady.emit(output);
++		inputBufferReady.emit(input);
+ 		return;
+ 	}
+ 
+@@ -803,6 +809,11 @@
+ 	inputBufferReady.emit(input);
+ }
+ 
++void DebayerCpu::stop()
++{
++	thread()->exit();
++}
++
+ SizeRange DebayerCpu::sizes(PixelFormat inputFormat, const Size &inputSize)
+ {
+ 	Size patternSize = this->patternSize(inputFormat);

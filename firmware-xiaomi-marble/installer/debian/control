@@ -1,0 +1,22 @@
+Source: firmware-xiaomi-marble
+Section: kernel
+Priority: optional
+Maintainer: GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.6.2
+Homepage: https://github.com/GhfunNiHe/firmware-xiaomi-marble
+Rules-Requires-Root: no
+
+Package: firmware-xiaomi-marble-installer
+Architecture: arm64
+Depends: ${misc:Depends}, alsa-utils, ca-certificates, curl, make, python3
+Provides: firmware-xiaomi-marble (= ${binary:Version})
+Conflicts: firmware-xiaomi-marble
+Description: Firmware installer for Xiaomi POCO F5 / Redmi Note 12 Turbo (marble)
+ Downloads and verifies proprietary firmware from GitHub at configuration
+ time and builds the audio topology locally. The firmware is for these
+ devices only and is not included in the package.
+ .
+ For an offline installation, put the verified archive named in
+ /usr/share/firmware-xiaomi-marble-installer/SHA256SUMS in
+ /var/cache/firmware-xiaomi-marble-installer/ before installing.

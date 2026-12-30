@@ -13,7 +13,7 @@ License: proprietary
  These blobs cannot be audited or built from source. Debian's
  non-free-firmware archive is the usual home for files of this kind.
 
-Files: debian/topology/*
+Files: debian/topology/* debian/firmware.mk
 Copyright: 2023 Linaro Ltd (AudioReach topology macros)
            2026 contributors to the marble Debian port (packaging glue)
 License: BSD-3-Clause

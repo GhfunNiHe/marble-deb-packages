@@ -1,0 +1,68 @@
+Subject: [PATCH] sensor: describe marble camera sensors
+
+Use the Marble V4L2 menu indices and two-frame control delays for its camera
+sensors. IMX355 delay metadata is already provided by upstream libcamera.
+
+Origin: https://github.com/dianqk/nixos-android-devices/commit/865fb12ddfb0aaa1496a9c479be7e017df3aac9c
+Forwarded: no
+
+--- a/src/libcamera/sensor/camera_sensor_properties.cpp
++++ b/src/libcamera/sensor/camera_sensor_properties.cpp
+@@ -81,6 +81,46 @@
+ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sensor)
+ {
+ 	static const std::map<std::string, const CameraSensorProperties> sensorProps = {
++		{ "gc02m1", {
++			.unitCellSize = { 1750, 1750 },
++			.testPatternModes = { },
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2,
++			},
++		} },
++		{ "ov64b40", {
++			.unitCellSize = { 700, 700 },
++			.testPatternModes = {
++				{ controls::draft::TestPatternModeOff, 0 },
++				{ controls::draft::TestPatternModeColorBars, 1 },
++				{ controls::draft::TestPatternModeColorBarsFadeToGray, 2 },
++			},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2,
++			},
++		} },
++		{ "s5k3p9", {
++			.unitCellSize = { 1000, 1000 },
++			.testPatternModes = {
++				{ controls::draft::TestPatternModeOff, 0 },
++				{ controls::draft::TestPatternModeColorBars, 1 },
++				{ controls::draft::TestPatternModeSolidColor, 2 },
++				{ controls::draft::TestPatternModeColorBarsFadeToGray, 3 },
++				{ controls::draft::TestPatternModePn9, 4 },
++			},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2,
++			},
++		} },
+ 		{ "ar0144", {
+ 			.unitCellSize = { 3000, 3000 },
+ 			.testPatternModes = {
+@@ -269,8 +309,8 @@
+ 			.unitCellSize = { 1120, 1120 },
+ 			.testPatternModes = {
+ 				{ controls::draft::TestPatternModeOff, 0 },
+-				{ controls::draft::TestPatternModeColorBars, 1 },
+-				{ controls::draft::TestPatternModeSolidColor, 2 },
++				{ controls::draft::TestPatternModeColorBars, 2 },
++				{ controls::draft::TestPatternModeSolidColor, 1 },
+ 				{ controls::draft::TestPatternModeColorBarsFadeToGray, 3 },
+ 				{ controls::draft::TestPatternModePn9, 4 },
+ 			},

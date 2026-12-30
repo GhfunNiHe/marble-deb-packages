@@ -1,0 +1,26 @@
+Source: pipewire-plugin-libcamera
+Section: video
+Priority: optional
+Maintainer: GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>
+Build-Depends:
+ debhelper-compat (= 13),
+ libcamera-dev (>= 0.8.0),
+ libcamera-dev (<< 0.9~),
+ pkgconf,
+Standards-Version: 4.7.2
+Homepage: https://pipewire.org/
+Rules-Requires-Root: no
+
+Package: libspa-0.2-libcamera
+Architecture: arm64
+Multi-Arch: same
+Replaces: pipewire-libcamera (<< 0.3.72-1~)
+Breaks: pipewire-libcamera (<< 0.3.72-1~)
+Provides: pipewire-libcamera
+# The modules come from Debian's pipewire package, with its own revision.
+Depends:
+ libspa-0.2-modules (>= ${source:Upstream-Version}),
+ ${misc:Depends},
+ ${shlibs:Depends},
+Description: PipeWire SPA plugin for libcamera 0.8
+ This plugin makes cameras managed by libcamera available to PipeWire.

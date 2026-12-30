@@ -3,3 +3,4 @@ wait-for-qmi-service.patch
 0003-libssc-light-trim-padding.patch
 0004-meson-custom-target-depends.patch
 0005-sensor-give-up-when-server-never-becomes-available.patch
+0006-support-meson-1.3.2.patch

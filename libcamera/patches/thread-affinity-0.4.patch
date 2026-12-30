@@ -1,0 +1,30 @@
+Subject: [PATCH] base: thread: set affinity after storing the native handle
+
+In libcamera 0.4.0 the worker may try to use thread_.native_handle()
+before the creating thread has assigned thread_. Apply the CPU mask in
+start() under the existing lock, as in 0.7.0. This also fixes intermittent
+crashes in the threads test on arm64.
+
+Origin: backport, libcamera v0.7.0 src/libcamera/base/thread.cpp
+Forwarded: not-needed
+
+--- a/src/libcamera/base/thread.cpp
++++ b/src/libcamera/base/thread.cpp
+@@ -257,6 +257,8 @@
+ 	data_->exit_.store(false, std::memory_order_relaxed);
+ 
+ 	thread_ = std::thread(&Thread::startThread, this);
++
++	setThreadAffinityInternal();
+ }
+ 
+ void Thread::startThread()
+@@ -283,8 +285,6 @@
+ 
+ 	data_->tid_ = syscall(SYS_gettid);
+ 	currentThreadData = data_;
+-
+-	setThreadAffinityInternal();
+ 
+ 	run();
+ }

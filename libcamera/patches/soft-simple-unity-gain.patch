@@ -1,0 +1,19 @@
+Subject: [PATCH] ipa: simple: use a gain multiplier for unity gain
+
+Backport the unity-gain threshold fix already present in libcamera 0.7.2.
+Register code 1 does not represent unity gain on all sensors.
+
+Origin: upstream libcamera 0.7.2
+Forwarded: not-needed
+
+--- a/src/ipa/simple/soft_simple.cpp
++++ b/src/ipa/simple/soft_simple.cpp
+@@ -227,7 +227,7 @@
+ 	if (camHelper_) {
+ 		context_.configuration.agc.againMin = camHelper_->gain(againMin);
+ 		context_.configuration.agc.againMax = camHelper_->gain(againMax);
+-		context_.configuration.agc.again10 = camHelper_->gain(1.0);
++		context_.configuration.agc.again10 = std::max(1.0, context_.configuration.agc.againMin);
+ 		context_.configuration.agc.againMinStep =
+ 			(context_.configuration.agc.againMax -
+ 			 context_.configuration.agc.againMin) /

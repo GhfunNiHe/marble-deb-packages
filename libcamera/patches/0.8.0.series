@@ -1,0 +1,13 @@
+sensor-gains-0.8.patch
+sensor-properties-0.8.patch
+simple-refresh-links.patch
+sensor-ccm-softisp.patch
+softisp-autofocus.patch
+egl-center-statistics.patch
+egl-sample-statistics.patch
+egl-cache-input-mappings.patch
+simple-stop-requests.patch
+simple-frame-duration-common.patch
+simple-frame-duration.patch
+simple-camss-probe.patch
+simple-input-stride.patch

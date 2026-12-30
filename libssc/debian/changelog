@@ -1,3 +1,11 @@
+libssc (0.4.4-9) unstable; urgency=medium
+
+  * Use the project source directory to locate the linker version script
+    so libssc builds with Ubuntu 24.04's Meson 1.3.2.
+  * Build-depend on libmbim-glib-dev for Noble's qmi-glib.pc.
+
+ -- GhfunNiHe <131235947+GhfunNiHe@users.noreply.github.com>  Wed, 30 Dec 2026 19:13:20 +0800
+
 libssc (0.4.4-8) unstable; urgency=medium
 
   * Port Debian's sensor-Give-up-when-server-never-becomes-available.patch:

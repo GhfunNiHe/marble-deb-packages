@@ -1,0 +1,19 @@
+Subject: [PATCH] ipa: simple: install the IMX355 black-level configuration
+
+Move ownership of IMX355 tuning from marble-device-support into libcamera.
+The preparation step derives this file from the 0.4 simple IPA defaults,
+which use Lut rather than the newer Adjust and CCM algorithms.
+
+Origin: Marble Linux packaging
+Forwarded: no
+
+--- a/src/ipa/simple/data/meson.build
++++ b/src/ipa/simple/data/meson.build
+@@ -2,6 +2,7 @@
+ 
+ conf_files = files([
+     'uncalibrated.yaml',
++    'imx355.yaml',
+ ])
+ 
+ # The install_dir must match the name from the IPAModuleInfo

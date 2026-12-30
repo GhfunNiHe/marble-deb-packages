@@ -1,0 +1,97 @@
+name: Build Marble packages on OBS
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '*/**'
+      - '!.github/**'
+      - '!docs/**'
+      - '!marble-npu/**'
+      - '!**/*.md'
+      - '.github/scripts/prepare-source.sh'
+      - '.github/workflows/build-obs.yml'
+  workflow_dispatch:
+    inputs:
+      sources:
+        description: 'Source names separated by spaces or commas (empty: all; libcamera: all ABIs)'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  select:
+    if: github.ref == 'refs/heads/main' && vars.OBS_PROJECT != ''
+    runs-on: ubuntu-24.04
+    outputs:
+      sources: ${{ steps.plan.outputs.sources }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        env:
+          BEFORE: ${{ github.event.before }}
+          SOURCES: ${{ inputs.sources }}
+        run: |
+          sources=$(bash .obs/plan.sh)
+          echo "sources=$sources" | tee -a "$GITHUB_OUTPUT"
+
+  prepare:
+    name: Export ${{ matrix.source }}
+    needs: select
+    if: needs.select.outputs.sources != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        source: ${{ fromJSON(needs.select.outputs.sources) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Prepare and unpack the Debian source package
+        env:
+          SOURCE: ${{ matrix.source }}
+        run: bash .obs/prepare.sh "$SOURCE" "$RUNNER_TEMP/upload"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.source }}
+          path: ${{ runner.temp }}/upload/${{ matrix.source }}/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  publish:
+    name: Submit sources to OBS
+    needs: prepare
+    if: "!cancelled() && needs.prepare.result != 'skipped' && github.ref == 'refs/heads/main'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    concurrency:
+      group: obs-${{ vars.OBS_PROJECT }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/upload
+      - name: Install the official OBS client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssh-client xmlstarlet \
+            python3-venv python3-rpm python3-cryptography python3-ruamel.yaml python3-urllib3
+          /usr/bin/python3 -m venv --system-site-packages "$RUNNER_TEMP/osc"
+          "$RUNNER_TEMP/osc/bin/pip" install --no-deps osc==1.28.0
+          echo "$RUNNER_TEMP/osc/bin" >> "$GITHUB_PATH"
+      - name: Configure aarch64 repositories and commit sources
+        env:
+          OBS_PROJECT: ${{ vars.OBS_PROJECT }}
+          OBS_SSH_PRIVATE_KEY: ${{ secrets.OBS_SSH_PRIVATE_KEY }}
+        run: bash .obs/publish.sh "$RUNNER_TEMP/upload"

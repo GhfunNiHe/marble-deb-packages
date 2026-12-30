@@ -1,0 +1,21 @@
+Subject: [PATCH] software_isp: centre the EGL statistics window on the sensor
+
+libcamera 0.7.0 and 0.8.0. DebayerEGL passes the entire mapped Bayer
+buffer to SwStatsCpu. Preserve the aligned window origin so a small
+viewfinder measures the centre instead of the top left of the frame.
+
+Origin: vendor
+Forwarded: no
+
+--- a/src/libcamera/software_isp/debayer_egl.cpp
++++ b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -340,7 +340,4 @@ DebayerEGL::configure
+ 
+-	/*
+-	 * Don't pass x,y from window_ since process() already adjusts for it.
+-	 * But crop the window to 2/3 of its width and height for speedup.
+-	 */
+-	stats_->setWindow(Rectangle(window_.size()));
++	/* The stats reader maps the full input, without a crop offset. */
++	stats_->setWindow(window_);
+ 

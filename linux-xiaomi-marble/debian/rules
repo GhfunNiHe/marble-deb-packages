@@ -14,10 +14,20 @@ SOC = sm8475
 PKG = linux-xiaomi-marble
 # Keep local and CI builds on the same arm64 tuning and linker parallelism.
 # Each value remains overridable for builders with a different CPU budget.
-KERNEL_JOBS ?= $(shell nproc)
+KERNEL_JOBS ?= $(or $(patsubst parallel=%,%,$(filter parallel=%,$(DEB_BUILD_OPTIONS))),$(shell nproc))
 KERNEL_KCFLAGS ?= -mtune=cortex-x2
 KERNEL_LD ?= ld.lld --threads=$(KERNEL_JOBS)
 DTB_NAME = sm8475-xiaomi-marble
+ifneq ($(wildcard debian/kernel-commit),)
+# Use the worker's cache when available, otherwise a writable build directory.
+export CCACHE_DIR ?= $(CURDIR)/debian/.ccache
+export CCACHE_TEMPDIR ?= $(CCACHE_DIR)/tmp
+export CCACHE_MAXSIZE ?= 1G
+# Kbuild calls these tools by their unversioned names, including HOSTRUSTC.
+export PATH := /usr/lib/llvm-20/bin:/usr/lib/rust-1.85/bin:/usr/lib/bindgen-0.71/bin:$(PATH)
+export KERNEL_COMMIT_HASH := $(shell cut -c1-7 debian/kernel-commit)
+V4L2LOOPBACK_PREFIX = $(CURDIR)/debian/v4l2loopback/usr
+endif
 # A local build can use an extracted v4l2loopback-source package.
 V4L2LOOPBACK_PREFIX ?= /usr
 LOOPBACK_BUILD = $(CURDIR)/debian/build-v4l2loopback
@@ -34,7 +44,7 @@ override_dh_auto_configure:
 
 # distclean would delete the top-level debian/ this packaging lives in.
 override_dh_auto_clean:
-	$(RM) -r "$(LOOPBACK_BUILD)"
+	$(RM) -r "$(LOOPBACK_BUILD)" debian/.ccache
 
 # The 'test' target is `make syncconfig`: it hangs on /dev/pts and rewrites .config.
 override_dh_auto_test:

@@ -1,0 +1,20 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+set -eu
+
+dest=$(realpath -m "${1:?Usage: prepare-source DESTINATION}")
+cd "$(dirname "$0")"
+commit=$(cat COMMIT)
+grep -Eq "^[0-9a-f]{64}  ${commit}\.tar\.gz$" SHA256SUMS || {
+    echo "Update SHA256SUMS for the firmware commit $commit" >&2
+    exit 1
+}
+
+# Only upload the installer. Never overlay the proprietary archive.
+mkdir -p "$(dirname "$dest")"
+mkdir "$dest"
+cp -a installer/debian "$dest/"
+cp -a COMMIT SHA256SUMS installer/install.py debian/firmware.mk debian/topology "$dest/"
+sed -n '1p; /^Files: debian\/topology\/\*/,$ { s|^Files: .*|\nFiles: *|; p; }' \
+    debian/copyright > "$dest/debian/copyright"
+grep -qx 'License: BSD-3-Clause' "$dest/debian/copyright"

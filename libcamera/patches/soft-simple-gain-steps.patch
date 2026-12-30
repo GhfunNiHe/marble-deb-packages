@@ -1,0 +1,37 @@
+Subject: [PATCH] ipa: simple: use unity gain and advance coarse gain controls
+
+Gain helpers convert register codes to multipliers. Code 1 need not mean
+unity gain. Using it as the exposure reduction threshold stalls exposure
+on sensors whose minimum code is 32 or 256.
+
+The GC02M1 gain table starts at 1x and 1.5x. A 10 percent AGC increase
+rounds back to the same code forever. Advance one bounded code when
+new statistics request an increase that quantizes to the current gain,
+and keep that quantized request for frames without fresh statistics.
+
+Origin: Marble Linux device testing
+Forwarded: no
+
+--- a/src/ipa/simple/soft_simple.cpp
++++ b/src/ipa/simple/soft_simple.cpp
+@@ -322,8 +322,18 @@
+ 
+ 	auto &againNew = frameContext.sensor.gain;
+ 	ctrls.set(V4L2_CID_EXPOSURE, frameContext.sensor.exposure);
+-	ctrls.set(V4L2_CID_ANALOGUE_GAIN,
+-		  static_cast<int32_t>(camHelper_ ? camHelper_->gainCode(againNew) : againNew));
++	int32_t gainCode = camHelper_ ? camHelper_->gainCode(againNew) : againNew;
++	if (camHelper_) {
++		/* A small AGC increase must reach the next discrete sensor gain. */
++		if (stats_->valid && gainCode == again && againNew > camHelper_->gain(again)) {
++			const ControlInfo &info = sensorInfoMap_.at(V4L2_CID_ANALOGUE_GAIN);
++			if (gainCode < info.max().get<int32_t>())
++				++gainCode;
++		}
++		/* Reuse the quantized request on frames without new statistics. */
++		context_.activeState.agc.again = camHelper_->gain(gainCode);
++	}
++	ctrls.set(V4L2_CID_ANALOGUE_GAIN, gainCode);
+ 
+ 	setSensorControls.emit(ctrls);
+ }

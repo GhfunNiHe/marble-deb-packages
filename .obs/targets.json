@@ -1,0 +1,52 @@
+{
+  "packages": [
+    "callaudiod", "firmware-xiaomi-marble-installer", "gir1.2-fprint-2.0",
+    "gir1.2-modemmanager-1.0", "gir1.2-qmi-1.0", "gstreamer1.0-libcamera",
+    "hexagonrpcd", "iio-sensor-proxy-ssc", "libcamera-ipa", "libcamera-tools",
+    "libcamera-v4l2", "libfprint-2-2", "libhexagonrpc0.4", "libmm-glib0",
+    "libqmi-glib5", "libqmi-proxy", "libqmi-utils", "libssc", "libva-v4l2-iris",
+    "linux-xiaomi-marble", "marble-device-support", "marble-fpc-sensor",
+    "modemmanager-marble", "swclock-offset"
+  ],
+  "targets": {
+    "ubuntu-noble": {
+      "repository": "xUbuntu_24.04",
+      "project": "Ubuntu:24.04",
+      "image": "ubuntu:noble",
+      "packages": [
+        "libcamera0.2", "libmbim-glib4", "libmbim-proxy", "libmbim-utils", "gir1.2-mbim-1.0",
+        "wireplumber", "libwireplumber-0.5-0", "gir1.2-wp-0.5"
+      ]
+    },
+    "ubuntu-resolute": {
+      "repository": "xUbuntu_26.04",
+      "project": "Ubuntu:26.04",
+      "image": "ubuntu:resolute",
+      "packages": ["libcamera0.7"]
+    },
+    "ubuntu-stonking": {
+      "repository": "xUbuntu_26.10",
+      "project": "Ubuntu:26.10",
+      "image": "ubuntu:stonking",
+      "packages": ["libcamera0.7"]
+    },
+    "debian-trixie": {
+      "repository": "Debian_13",
+      "project": "Debian:13",
+      "image": "debian:trixie",
+      "packages": ["libcamera0.4", "wireplumber", "libwireplumber-0.5-0", "gir1.2-wp-0.5"]
+    },
+    "debian-forky": {
+      "repository": "Debian_Testing",
+      "project": "Debian:Testing",
+      "image": "debian:forky",
+      "packages": ["libcamera0.8", "libspa-0.2-libcamera"]
+    },
+    "debian-sid": {
+      "repository": "Debian_Unstable",
+      "project": "Debian:Next",
+      "image": "debian:sid",
+      "packages": ["libcamera0.8", "libspa-0.2-libcamera"]
+    }
+  }
+}

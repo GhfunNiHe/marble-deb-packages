@@ -1,0 +1,85 @@
+Subject: [PATCH] libipa: add marble sensor gain helpers
+
+Adapt the downstream gain helpers to the kernel control ABI. GC02M1 uses
+indices 0..15 into its analogue gain table. Older libcamera needs the original
+gain constants API. Keep the upstream IMX355 helper where already present.
+
+Origin: https://github.com/dianqk/nixos-android-devices/tree/865fb12ddfb0aaa1496a9c479be7e017df3aac9c/pkgs/libcamera
+Forwarded: no
+
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -6,6 +6,8 @@
+  * parameter computations
+  */
+ #include "camera_sensor_helper.h"
++
++#include <algorithm>
+ 
+ #include <cmath>
+ 
+@@ -345,6 +347,64 @@
+  */
+ 
+ #ifndef __DOXYGEN__
++
++class CameraSensorHelperGc02m1 : public CameraSensorHelper
++{
++public:
++	uint32_t gainCode(double gain) const override
++	{
++		/* The kernel control is a register index, not gain in Q10. */
++		uint32_t code = 0;
++		while (code + 1 < 16 && gains_[code + 1] / 1024.0 <= gain)
++			++code;
++		return code;
++	}
++
++	double gain(uint32_t gainCode) const override
++	{
++		return gains_[std::min(gainCode, uint32_t{ 15 })] / 1024.0;
++	}
++
++private:
++	static constexpr uint16_t gains_[16] = {
++		1024, 1536, 2035, 2519, 3165, 3626, 4147, 4593,
++		5095, 5697, 6270, 6714, 7210, 7686, 8214, 10337,
++	};
++};
++REGISTER_CAMERA_SENSOR_HELPER("gc02m1", CameraSensorHelperGc02m1)
++
++class CameraSensorHelperOv64b40 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperOv64b40()
++	{
++		gainType_ = AnalogueGainLinear;
++		gainConstants_.linear = { 1, 0, 0, 256 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("ov64b40", CameraSensorHelperOv64b40)
++
++class CameraSensorHelperS5k3p9 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperS5k3p9()
++	{
++		gainType_ = AnalogueGainLinear;
++		gainConstants_.linear = { 1, 0, 0, 32 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("s5k3p9", CameraSensorHelperS5k3p9)
++
++class CameraSensorHelperImx355 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperImx355()
++	{
++		gainType_ = AnalogueGainLinear;
++		gainConstants_.linear = { 0, 1024, -1, 1024 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("imx355", CameraSensorHelperImx355)
+ 
+ /*
+  * Helper function to compute the m parameter of the exponential gain model

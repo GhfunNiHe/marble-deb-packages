@@ -1,0 +1,30 @@
+Subject: [PATCH] simple: pass the internal RAW stride to multi-planar devices
+
+With planesCount left at zero, trySetFormatMultiplane() never copies
+bytesperline. Request the software ISP pitch for internal buffers only.
+Keep the format negotiated during validation for application RAW streams.
+
+Origin: vendor
+Forwarded: no
+
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -1664,9 +1664,15 @@
+ 	captureFormat.size = pipeConfig->captureSize;
+ 
+ 	uint32_t requested_bpl = 0;
+-	if (data->swIsp_)
+-		requested_bpl = data->swIsp_->preferredInputStride(videoFormat.toPixelFormat(), pipeConfig->captureSize);
+-	captureFormat.planes[0].bpl = requested_bpl;
++	/* Keep the validated layout for RAW buffers supplied by the application. */
++	if (data->swIsp_ && config->needConversion() &&
++	    std::none_of(config->begin(), config->end(), isRaw)) {
++		requested_bpl = data->swIsp_->preferredInputStride(videoFormat.toPixelFormat(),
++								   pipeConfig->captureSize);
++		/* Multi-planar V4L2 only copies the declared plane descriptors. */
++		captureFormat.planesCount = 1;
++		captureFormat.planes[0].bpl = requested_bpl;
++	}
+ 
+ 	ret = video->setFormat(&captureFormat);
+ 	if (ret)

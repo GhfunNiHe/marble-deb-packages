@@ -1,0 +1,62 @@
+Subject: [PATCH] pipeline: simple: stop accepting frames before stopping the ISP
+
+libcamera 0.7.0 and 0.8.0. The isolated IPA proxy processes events while
+waiting for stop(). A new capture can otherwise be sent to a stopped
+worker. Disconnect capture first and cancel all outstanding requests in
+submission order, including requests no longer in the conversion queue.
+
+Origin: vendor
+Forwarded: no
+
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -292,7 +292,6 @@
+ 			 V4L2Subdevice::Whence whence,
+ 			 Transform transform = Transform::Identity);
+ 	void imageBufferReady(FrameBuffer *buffer);
+-	void clearIncompleteRequests();
+ 
+ 	unsigned int streamIndex(const Stream *stream) const
+ 	{
+@@ -973,14 +972,6 @@
+ 	/* Otherwise simply complete the request. */
+ 	pipe->completeBuffer(request, buffer);
+ 	tryCompleteRequest(request);
+-}
+-
+-void SimpleCameraData::clearIncompleteRequests()
+-{
+-	while (!conversionQueue_.empty()) {
+-		pipe()->cancelRequest(conversionQueue_.front().request);
+-		conversionQueue_.pop();
+-	}
+ }
+ 
+ void SimpleCameraData::tryCompleteRequest(Request *request)
+@@ -1760,6 +1751,9 @@
+ 							 &DelayedControls::applyControls);
+ 	}
+ 
++	/* A synchronous IPA stop can dispatch capture events while waiting. */
++	video->bufferReady.disconnect(data, &SimpleCameraData::imageBufferReady);
++
+ 	if (data->useConversion_) {
+ 		if (data->converter_)
+ 			data->converter_->stop();
+@@ -1770,10 +1764,13 @@
+ 	video->streamOff();
+ 	video->releaseBuffers();
+ 
+-	video->bufferReady.disconnect(data, &SimpleCameraData::imageBufferReady);
+-
+ 	data->frameInfo_.clear();
+-	data->clearIncompleteRequests();
++	data->conversionQueue_ = {};
++
++	/* Include requests already submitted to the ISP and awaiting metadata. */
++	while (!data->queuedRequests_.empty())
++		cancelRequest(data->queuedRequests_.front());
++
+ 	data->conversionBuffers_.clear();
+ 
+ 	releasePipeline(data);

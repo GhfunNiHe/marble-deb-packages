@@ -1,0 +1,36 @@
+Subject: [PATCH] pipeline: simple: query sensor timing for RAW streams
+
+libcamera 0.7.0 with soft-simple-autofocus.patch. Read the active sensor
+information before the RAW-only early return so both stream types can set
+frame durations. libcamera 0.8.0 already does this for ScalerCropMaximum.
+
+Origin: vendor
+Forwarded: no
+
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -1511,6 +1511,13 @@
+ 	if (ret < 0)
+ 		return ret;
+ 
++	IPACameraSensorInfo sensorInfo;
++	if (data->swIsp_) {
++		ret = data->sensor_->sensorInfo(&sensorInfo);
++		if (ret)
++			return ret;
++	}
++
+ 	/* Configure the video node, taking into account any Bayer pattern change. */
+ 	V4L2PixelFormat videoFormat;
+ 	if (format.code == pipeConfig->code) {
+@@ -1580,9 +1587,7 @@
+ 		return data->converter_->configure(inputCfg, outputCfgs);
+ 	} else {
+ 		ipa::soft::IPAConfigInfo configInfo;
+-		ret = data->sensor_->sensorInfo(&configInfo.sensorInfo);
+-		if (ret)
+-			return ret;
++		configInfo.sensorInfo = sensorInfo;
+ 		configInfo.sensorControls = data->sensor_->controls();
+ 		return data->swIsp_->configure(inputCfg, outputCfgs, configInfo);
+ 	}

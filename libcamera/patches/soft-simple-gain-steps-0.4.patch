@@ -1,0 +1,27 @@
+Subject: [PATCH] ipa: simple: advance coarse gain controls on older sensors
+
+libcamera 0.4.0 computes fresh statistics on every frame and uses the
+minimum gain as its reduction threshold. Only the step correction from
+soft-simple-gain-steps.patch is needed for GC02M1.
+
+Origin: vendor, marble-deb soft-simple-gain-steps.patch
+Forwarded: no
+
+--- a/src/ipa/simple/soft_simple.cpp
++++ b/src/ipa/simple/soft_simple.cpp
+@@ -316,8 +316,13 @@
+ 
+ 	auto &againNew = frameContext.sensor.gain;
+ 	ctrls.set(V4L2_CID_EXPOSURE, frameContext.sensor.exposure);
+-	ctrls.set(V4L2_CID_ANALOGUE_GAIN,
+-		  static_cast<int32_t>(camHelper_ ? camHelper_->gainCode(againNew) : againNew));
++	int32_t gainCode = camHelper_ ? camHelper_->gainCode(againNew) : againNew;
++	if (camHelper_ && gainCode == again && againNew > camHelper_->gain(again)) {
++		const ControlInfo &info = sensorInfoMap_.at(V4L2_CID_ANALOGUE_GAIN);
++		if (gainCode < info.max().get<int32_t>())
++			++gainCode;
++	}
++	ctrls.set(V4L2_CID_ANALOGUE_GAIN, gainCode);
+ 
+ 	setSensorControls.emit(ctrls);
+ }

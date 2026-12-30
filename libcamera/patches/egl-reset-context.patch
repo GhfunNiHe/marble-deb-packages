@@ -1,0 +1,105 @@
+Subject: [PATCH] libcamera: software_isp: Release the EGL context on stop
+Author: Barnabás Pőcze
+Origin: backport, https://git.libcamera.org/libcamera/libcamera.git/commit/?id=a00a4ca2acac8658b2e3e262f6bbf33e7eb56117
+Origin: backport, https://git.libcamera.org/libcamera/libcamera.git/commit/?id=4501b8a17a70fa1f08e80bb6553a56051a1bd312
+
+Unbind the context on the ISP worker before it exits. Otherwise the last
+output buffer survives camera close and every restart leaks a context.
+
+Use the 0.7 thread assertion and retain its surface cleanup. Also unwind
+shader setup failures on the worker and clear deleted program IDs so the
+stop path can run again safely.
+
+diff --git a/include/libcamera/internal/egl.h b/include/libcamera/internal/egl.h
+--- a/include/libcamera/internal/egl.h
++++ b/include/libcamera/internal/egl.h
+@@ -101,2 +101,4 @@
+ 
++	void resetEGLContext();
++
+ 	int initEGLContext();
+diff --git a/src/libcamera/egl.cpp b/src/libcamera/egl.cpp
+--- a/src/libcamera/egl.cpp
++++ b/src/libcamera/egl.cpp
+@@ -14,4 +14,5 @@
+ #include <sys/mman.h>
+ #include <unistd.h>
++#include <utility>
+ 
+ #include <linux/dma-buf.h>
+@@ -75,10 +76,9 @@
+  * \brief Destroy the EGL helper
+  *
+- * Destroys the EGL context and surface if they were successfully created.
++ * The worker must release its context before the helper is destroyed.
+  */
+ eGL::~eGL()
+ {
+-	if (context_ != EGL_NO_CONTEXT)
+-		eglDestroyContext(display_, context_);
++	ASSERT(context_ == EGL_NO_CONTEXT);
+ 
+ 	if (surface_ != EGL_NO_SURFACE)
+@@ -246,8 +246,13 @@
+  * - glEGLImageTargetTexture2DOES
+  *
+- * \return 0 on success, or -ENODEV on failure
++ * Each successful invocation must be followed by a call to resetEGLContext().
++ *
++ * \return 0 on success, or a negative error code on failure
+  */
+ int eGL::initEGLContext()
+ {
++	if (context_ != EGL_NO_CONTEXT)
++		return -EEXIST;
++
+ 	EGLint configAttribs[] = {
+ 		EGL_RED_SIZE, 8,
+@@ -339,4 +344,18 @@
+ 
+ /**
++ * \brief Release the EGL context on the thread that created it
++ */
++void eGL::resetEGLContext()
++{
++	if (context_ != EGL_NO_CONTEXT) {
++		ASSERT(tid_ == Thread::currentId());
++		eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
++		eglDestroyContext(display_, std::exchange(context_, EGL_NO_CONTEXT));
++	}
++
++	tid_ = -1;
++}
++
++/**
+  * \brief Make the EGL context current for the calling thread
+  *
+@@ -544,5 +563,5 @@
+ 	}
+ 
+-	utils::scope_exit programGuard([&] { glDeleteProgram(programId); });
++	utils::scope_exit programGuard([&] { glDeleteProgram(std::exchange(programId, 0)); });
+ 
+ 	glAttachShader(programId, vertexshaderId);
+diff --git a/src/libcamera/software_isp/debayer_egl.cpp b/src/libcamera/software_isp/debayer_egl.cpp
+--- a/src/libcamera/software_isp/debayer_egl.cpp
++++ b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -596,4 +596,6 @@
+ 
+-	if (initBayerShaders(inputPixelFormat_, outputPixelFormat_))
+-		return -EINVAL;
++	if (initBayerShaders(inputPixelFormat_, outputPixelFormat_)) {
++		stop();
++		return -EINVAL;
++	}
+ 
+@@ -607,4 +609,8 @@
+ 
+-	if (programId_)
++	if (programId_) {
+ 		glDeleteProgram(programId_);
++		programId_ = 0;
++	}
++
++	egl_.resetEGLContext();
+ }

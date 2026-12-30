@@ -1,0 +1,53 @@
+Subject: [PATCH] ipa: simple: refresh exposure limits at stream start
+
+libcamera 0.4.0 passes only the control map to the IPA. Re-read the
+current controls and reconfigure the IPA after setting VBLANK, including
+when restarting with the default frame interval.
+
+Origin: vendor, marble-deb eeb31ef
+Forwarded: no
+
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -1440,7 +1440,12 @@
+ 	}
+ 
+ 	ret = data->setFrameDuration(controls);
++	if (!ret && data->useConversion_ && data->swIsp_ && data->lineDurationUs_) {
++		data->delayedCtrls_->reset();
++		ret = data->swIsp_->updateSensorControls(data->sensor_->controls());
++	}
+ 	if (ret) {
++		data->resetFrameDuration();
+ 		releasePipeline(data);
+ 		return ret;
+ 	}
+--- a/include/libcamera/internal/software_isp/software_isp.h
++++ b/include/libcamera/internal/software_isp/software_isp.h
+@@ -71,6 +71,7 @@
+ 	void processStats(const uint32_t frame, const uint32_t bufferId,
+ 			  const ControlList &sensorControls);
+ 
++	int updateSensorControls(const ControlInfoMap &controls);
+ 	int start();
+ 	void stop();
+ 
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -305,6 +305,16 @@
+ }
+ 
+ /**
++ * \brief Refresh exposure limits after the sensor frame interval changes
++ * \param[in] controls The current sensor control ranges
++ * \return 0 on success, a negative error code on failure
++ */
++int SoftwareIsp::updateSensorControls(const ControlInfoMap &controls)
++{
++	return ipa_->configure({ controls });
++}
++
++/**
+  * \brief Starts the Software ISP streaming operation
+  * \return 0 on success, any other value indicates an error
+  */

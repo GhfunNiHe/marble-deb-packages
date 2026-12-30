@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Assemble a native source tree for OBS without invoking Kbuild.
+set -euo pipefail
+
+dest=$(realpath -m "${1:?Usage: prepare-source DESTINATION}")
+overlay=$(cd "$(dirname "$0")" && pwd)
+commit=$(cat "$overlay/COMMIT")
+repo=${SRC_KERNEL_REPO:-https://github.com/GhfunNiHe/linux-marble}
+mkdir -p "$(dirname "$dest")"
+mkdir "$dest"
+stage=$(mktemp -d "$(dirname "$dest")/.kernel.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+
+if [[ -d $repo ]]; then
+    git -C "$repo" archive "$commit" | tar -xf - -C "$dest"
+else
+    git init -q --bare "$stage/objects"
+    GIT_TERMINAL_PROMPT=0 timeout 15m git -C "$stage/objects" fetch --depth=1 --no-tags -- "$repo" "$commit"
+    git --git-dir="$stage/objects" --work-tree="$dest" checkout -q "$commit" -- .
+fi
+cp -a "$overlay/debian" "$dest/"
+cp "$overlay/COMMIT" "$dest/debian/kernel-commit"
+
+# The loopback patches require the same source on every distribution.
+"$overlay/fetch-loopback" "$stage/loopback.deb"
+dpkg-deb -x "$stage/loopback.deb" "$stage/loopback"
+tar -C "$stage/loopback" -cf - usr/src/v4l2loopback.tar.bz2 usr/share/doc/v4l2loopback-source/copyright |
+    tar -xf - -C "$dest/debian/v4l2loopback"
+
+# Prefer LLVM 20 on Ubuntu and the distribution default on Debian. Noble
+# ships the required Rust and bindgen versions as separate update packages.
+sed -i -E '
+    s/^ (clang|lld|llvm),$/ \1-20 | \1,/
+    s/^( rustc .+),$/\1 | rustc-1.85,/
+    s/^( rust-src .+),$/\1 | rust-1.85-src,/
+    s/^( bindgen .+),$/\1 | bindgen-0.71,/
+    /^ v4l2loopback-source /d
+' "$dest/debian/control"
+printf 'compression = gzip\n' > "$dest/debian/source/options"

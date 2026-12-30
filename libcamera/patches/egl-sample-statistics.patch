@@ -1,0 +1,59 @@
+Subject: [PATCH] software_isp: bound the rows read for EGL frame statistics
+
+libcamera 0.7.0 and 0.8.0. On Marble the CPU statistics pass on a 4K
+preview takes about 26 ms every fourth frame and stalls the ISP worker.
+Sample evenly spaced Bayer row pairs across the same metering window.
+Keep the horizontal spacing used by contrast autofocus, the original
+Bayer phase and the existing exposure update cadence. Leave the inline
+statistics of the CPU debayer unchanged.
+
+Origin: vendor
+Forwarded: no
+
+--- a/src/libcamera/software_isp/swstats_cpu.cpp
++++ b/src/libcamera/software_isp/swstats_cpu.cpp
+@@ -12,4 +12,6 @@
+ #include "libcamera/internal/software_isp/swstats_cpu.h"
+ 
++#include <algorithm>
++
+ #include <libcamera/base/log.h>
+ 
+@@ -607,17 +609,21 @@
+ void SwStatsCpu::processBayerFrame2(MappedFrameBuffer &in)
+ {
+-	const uint8_t *src = in.planes()[0].data();
++	const uint8_t *first = in.planes()[0].data() + window_.y * stride_;
+ 	const uint8_t *linePointers[3];
+ 
+-	/* Adjust src for starting at window_.y */
+-	src += window_.y * stride_;
+-
+-	for (unsigned int y = 0; y < window_.height; y += 2) {
+-		if (y & ySkipMask_) {
+-			src += stride_ * 2;
+-			continue;
+-		}
++	/*
++	 * The EGL path reads RAW data on the ISP worker. Select
++	 * the middle row pair of each band from the existing four-line
++	 * grid. Small windows retain every sample on that grid.
++	 */
++	constexpr unsigned int kMaxRowPairs = 64;
++	const unsigned int groups = (window_.height + 3) / 4;
++	const unsigned int samples = std::min(groups, kMaxRowPairs);
++
++	for (unsigned int i = 0; i < samples; ++i) {
++		unsigned int group = (2 * i + 1) * groups / (2 * samples);
++		const uint8_t *src = first + group * 4 * stride_;
+ 
+ 		/* linePointers[0] is not used by any stats0_ functions */
+ 		linePointers[1] = src;
+ 		linePointers[2] = src + stride_;
+@@ -625,6 +631,5 @@
+-		src += stride_ * 2;
+ 	}
+ }
+ 
+ /**
+  * \brief Calculate statistics for a frame in one go

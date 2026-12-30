@@ -1,0 +1,60 @@
+Subject: [PATCH] pipeline: simple: defer CAMSS link setup until configuration
+
+Camera enumeration runs before acquire() locks the media device. Changing
+links there can disrupt another client's configuration or fail with
+EBUSY while it streams. CAMSS propagates TRY formats through each
+subdevice without enabled links. Use TRY on the sensor as well and keep
+the explicit link refresh for configure().
+
+Origin: vendor
+Forwarded: no
+
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -287,6 +287,11 @@
+ 	bool isValid() const { return sensor_ != nullptr; }
+ 	SimplePipelineHandler *pipe();
+ 
++	bool isCamss() const
++	{
++		return sensor_->entity()->device()->driver() == "qcom-camss";
++	}
++
+ 	int init();
+ 	int setupLinks();
+ 	int setupFormats(V4L2SubdeviceFormat *format,
+@@ -643,12 +648,15 @@
+ 	ASSERT(video_);
+ 
+ 	/*
+-	 * Setup links first as some subdev drivers take active links into
+-	 * account to propagate TRY formats. Such is life :-(
+-	 */
+-	ret = setupLinks();
+-	if (ret < 0)
+-		return ret;
++	 * Some subdevices need active links to propagate TRY formats. CAMSS
++	 * doesn't, so leave its shared links untouched until configure(),
++	 * after the camera has been acquired.
++	 */
++	if (!isCamss()) {
++		ret = setupLinks();
++		if (ret < 0)
++			return ret;
++	}
+ 
+ 	/*
+ 	 * Generate the list of possible pipeline configurations by trying each
+@@ -894,8 +902,11 @@
+ 	 * Configure the format on the sensor output and propagate it through
+ 	 * the pipeline.
+ 	 */
+-	ret = sensor_->setFormat(format, transform);
++	if (whence == V4L2Subdevice::TryFormat && isCamss())
++		ret = sensor_->tryFormat(format);
++	else
++		ret = sensor_->setFormat(format, transform);
+ 	if (ret < 0)
+ 		return ret;
+ 
+ 	for (const Entity &e : entities_) {

@@ -1,0 +1,36 @@
+Subject: [PATCH] pipeline: simple: do not trust cached link flags
+
+Based on dianqk's 0006-pipeline-simple-Do-not-trust-cached-link-flags.patch.
+Other cameras may change CAMSS routing through separate media objects. Disable
+all competing mutable links and always request the selected link from the kernel.
+
+Origin: https://github.com/dianqk/nixos-android-devices/tree/865fb12ddfb0aaa1496a9c479be7e017df3aac9c/pkgs/libcamera
+Forwarded: no
+
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -647,8 +647,7 @@
+ 				if (link == sinkLink)
+ 					continue;
+ 
+-				if ((link->flags() & MEDIA_LNK_FL_ENABLED) &&
+-				    !(link->flags() & MEDIA_LNK_FL_IMMUTABLE)) {
++				if (!(link->flags() & MEDIA_LNK_FL_IMMUTABLE)) {
+ 					ret = link->setEnabled(false);
+ 					if (ret < 0)
+ 						return ret;
+@@ -656,11 +655,9 @@
+ 			}
+ 		}
+ 
+-		if (!(sinkLink->flags() & MEDIA_LNK_FL_ENABLED)) {
+-			ret = sinkLink->setEnabled(true);
+-			if (ret < 0)
+-				return ret;
+-		}
++		ret = sinkLink->setEnabled(true);
++		if (ret < 0)
++			return ret;
+ 
+ 		sinkLink = e.sourceLink;
+ 	}

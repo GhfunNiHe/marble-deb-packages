@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+dest=$(realpath -m "${1:?Usage: prepare-source DESTINATION}")
+overlay=$(cd "$(dirname "$0")" && pwd)
+mkdir -p "$dest"
+if [[ -n $(ls -A "$dest") ]]; then
+    echo "Source destination is not empty: $dest" >&2
+    exit 1
+fi
+
+version=$(dpkg-parsechangelog -l "$overlay/debian/changelog" -SVersion)
+upstream=${version%-*}
+stage=$(mktemp -d "$(dirname "$dest")/.pipewire.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+cd "$stage"
+while read -r _ archive; do
+    curl -fsSL --retry 3 --connect-timeout 30 --max-time 300 -o "$archive" \
+        "https://deb.debian.org/debian/pool/main/p/pipewire/$archive"
+done < "$overlay/SHA256SUMS"
+sha256sum -c "$overlay/SHA256SUMS"
+
+orig=pipewire_${upstream}.orig.tar.gz
+tar -xzf "$orig" --strip-components=1 -C "$dest"
+cp -a "$overlay/debian" "$dest/"
+# Keep Debian's full license inventory for the unmodified PipeWire tarball.
+tar -xJOf pipewire_*.debian.tar.xz debian/copyright > "$dest/debian/copyright"
+mv "$orig" "$(dirname "$dest")/pipewire-plugin-libcamera_${upstream}.orig.tar.gz"

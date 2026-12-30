@@ -1,0 +1,22 @@
+{
+  "0.2": {
+    "version": "0.2.0-3fakesync1build6",
+    "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/libc/libcamera/libcamera_0.2.0-3fakesync1build6.dsc",
+    "sha256": "66f0e3b0b278efc9ae648e3e7dc7c27123f04e3d78892a5da7d83774e074d0e4"
+  },
+  "0.4": {
+    "version": "0.4.0-7",
+    "url": "https://deb.debian.org/debian/pool/main/libc/libcamera/libcamera_0.4.0-7.dsc",
+    "sha256": "4bea748710fdc0dec694e19e0a838f4329da5f8fc851725a8820848cbda46279"
+  },
+  "0.7": {
+    "version": "0.7.0-1ubuntu2",
+    "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/libc/libcamera/libcamera_0.7.0-1ubuntu2.dsc",
+    "sha256": "27a10011fd5efe43564e94bb0328342ec11441963bed37db10a2d524553a02d8"
+  },
+  "0.8": {
+    "version": "0.8.0-4",
+    "url": "https://deb.debian.org/debian/pool/main/libc/libcamera/libcamera_0.8.0-4.dsc",
+    "sha256": "76015866440275837aeaba4a08b94292b6578053fae3659afb04e607c269e12f"
+  }
+}

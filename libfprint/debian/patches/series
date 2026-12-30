@@ -1,2 +1,4 @@
 build-without-tod.patch
 marble-fpc-platform-reader.patch
+sdcp-openssl-3.0-context.patch
+sdcp-fixed-width-export.patch

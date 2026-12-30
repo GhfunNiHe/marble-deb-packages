@@ -1,0 +1,13 @@
+dma-buf-stdint-0.4.patch
+thread-affinity-0.4.patch
+sensor-gains.patch
+sensor-properties.patch
+simple-refresh-links.patch
+sensor-imx355-simple.patch
+simple-frame-duration-common.patch
+simple-camss-probe.patch
+simple-frame-duration-legacy.patch
+soft-simple-exposure-0.4.patch
+simple-stop-requests-0.4.patch
+soft-simple-gain-steps-0.4.patch
+simple-raw-capture-0.4.patch
